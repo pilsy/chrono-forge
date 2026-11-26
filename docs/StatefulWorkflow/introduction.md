@@ -22,14 +22,14 @@ export class ProjectWorkflow extends StatefulWorkflow<ProjectState> {
   managedPaths = ['projects[*].tasks[*]']; // drives child workflows
 
   @Action()
-  async addTask(input: { projectId: string; title: string }) {
+  async addTask(input: { taskId: string; projectId: string; title: string }) {
     // mutate normalized state; children spawn/update automatically
-    this.updateEntity('tasks', { id: uuid(), title, projectId: input.projectId });
+    this.update({ data: { id: input.taskId, title: input.title, projectId: input.projectId }, entityName: 'Task' });
   }
 }
 ```
 
-- Run with a Temporal worker as usual; use queries (`state`, `pendingChanges`, `subscriptions`) and signals (`update`, `delete`, `subscribe`, `apiToken`, `apiUrl`) to interact.
+- Run with a Temporal worker as usual; use queries (`state`, `pendingChanges`, `subscriptions`) and signals (`update`, `delete`, `apiToken`) to interact. `subscribe` / `unsubscribe` are opt-in with `@Temporal({ subscribeSignals: true })`.
 - See [Getting Started](./getting_started.md) for setup, imports, and a runnable example.
 
 #### When to use

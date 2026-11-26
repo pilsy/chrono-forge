@@ -56,7 +56,14 @@ Use it when your workflows:
 ## Example Usage
 
 ```ts
-import { Temporal, StatefulWorkflow, SchemaManagerStatefulWorkflowParams, StatefulWorkflowOptions } from 'temporal-forge';
+import {
+  Temporal,
+  StatefulWorkflow,
+  StatefulWorkflowParams,
+  StatefulWorkflowOptions,
+  Property,
+  SchemaManager
+} from 'temporal-forge';
 
 type User = {
   id: string;
@@ -148,14 +155,13 @@ SchemaManager.parseYAML(`
      - [`subscriptions`](./StatefulWorkflow/exposed_queries_and_signals.md#subscriptions)
      - [`managedPaths`](./StatefulWorkflow/exposed_queries_and_signals.md#managedpaths)
      - [`apiUrl`](./StatefulWorkflow/exposed_queries_and_signals.md#apiurl)
-     - [`apiToken`](./StatefulWorkflow/exposed_queries_and_signals.md#apitoken)
+     - [`params`](./StatefulWorkflow/exposed_queries_and_signals.md#params)
    - [Exposed Signals](./StatefulWorkflow/exposed_queries_and_signals.md#exposed-signals)
      - [`apiToken`](./StatefulWorkflow/exposed_queries_and_signals.md#apitoken-signal)
-     - [`apiUrl`](./StatefulWorkflow/exposed_queries_and_signals.md#apiurl-signal)
      - [`update`](./StatefulWorkflow/exposed_queries_and_signals.md#update)
      - [`delete`](./StatefulWorkflow/exposed_queries_and_signals.md#delete)
-     - [`subscribe`](./StatefulWorkflow/exposed_queries_and_signals.md#subscribe)
-     - [`unsubscribe`](./StatefulWorkflow/exposed_queries_and_signals.md#unsubscribe)
+     - [`subscribe`](./StatefulWorkflow/exposed_queries_and_signals.md#subscribe-opt-in-since-20) (opt-in)
+     - [`unsubscribe`](./StatefulWorkflow/exposed_queries_and_signals.md#unsubscribe-opt-in-since-20) (opt-in)
 
 6. [Dynamic Data Loading and API Integration](./StatefulWorkflow/dynamic_data_loading_and_api_integration.md)
    - [Loading Data Dynamically with `loadData`](./StatefulWorkflow/dynamic_data_loading_and_api_integration.md#loading-data-dynamically-with-loaddata)
