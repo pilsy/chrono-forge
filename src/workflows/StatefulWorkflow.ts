@@ -3175,17 +3175,17 @@ export abstract class StatefulWorkflow<
       this.pendingIteration = true;
     }
 
-    if (this.forge201 && this.actionsRunning > 0) {
-      // 2.0.1: other actions still run, so the loop stays parked until the last one ends and would never clear the
-      // wake-up: this Update hung until they all ended, forever if one of them waited for something this Update's
-      // caller does only after it returns. Apply the pending changes directly (as the pre-processing above does) and
-      // return. The wake-up stays set, so the loop runs execute() once the last action ends.
-      await workflow.condition(() => !this.stateManager.processing);
-      if (this.pendingChanges.length) {
-        await this.stateManager.processChanges();
-      }
-    } else {
-      await workflow.condition(() => !this.stateManager.processing && !this.pendingIteration);
+    // 2.0.1: while other actions run, the loop stays parked until the last one ends and never clears the wake-up: this
+    // Update hung until they all ended, forever if one of them waited for something this Update's caller does only
+    // after it returns. That also holds for an action that starts while this one waits (the loop then waits for it
+    // after processing), so the condition is checked again on every wake. Once another action runs, apply the pending
+    // changes directly (as the pre-processing above does; they include writes execute() queued) and return. The
+    // wake-up stays set, so the loop runs execute() once the last action ends. On 2.0.0 this is the plain wait.
+    await workflow.condition(
+      () => !this.stateManager.processing && (!this.pendingIteration || (this.forge201 && this.actionsRunning > 0))
+    );
+    if (this.forge201 && this.pendingIteration && this.pendingChanges.length) {
+      await this.stateManager.processChanges();
     }
 
     // 2.0: an error fails the Update, not the workflow task (1.x made it a plain Error, so the caller hung and the

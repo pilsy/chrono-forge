@@ -1955,4 +1955,43 @@ describe('StatefulWorkflow', () => {
       }
     });
   });
+
+  describe('2.0.1 fourth review', () => {
+    const timeout = (ms: number) => new Promise((resolve) => setTimeout(() => resolve(`timed out after ${ms} ms`), ms));
+
+    it('Should return the last action while a waiting action arrives during its state processing', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldReturnLastActionDuringProcessing, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('execs'),
+          (execs: any[]) => execs.length >= 1
+        );
+        // first() writes `slow`; applying it runs an 'updated' listener that sleeps 3 s. waiter() arrives 0.7 s in
+        // and waits for a signal that comes only after first() returns.
+        const started = Date.now();
+        const first = handle.executeUpdate('first', { args: [{}] });
+        first.catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        const waiter = handle.executeUpdate('waiter', { args: [{}] });
+        waiter.catch(() => undefined);
+
+        expect(await Promise.race([first, timeout(8000)])).toEqual({ first: true });
+        expect(Date.now() - started).toBeLessThan(8000);
+        await handle.signal('goSignal');
+        expect(await Promise.race([waiter, timeout(8000)])).toEqual({ waiter: true });
+        const execs = await waitFor(
+          () => handle.query('execs'),
+          (value: any[]) => value.some((pass) => pass.w === 1)
+        );
+        expect(execs.filter((pass) => pass.actionsRunning > 0)).toEqual([]);
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
+  });
 });

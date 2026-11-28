@@ -90,3 +90,4 @@ export {
   ShouldNotStartExecuteDuringAction,
   ShouldSaveMemoWrittenBySignal
 } from './ShouldFixReview3Findings';
+export { ShouldReturnLastActionDuringProcessing } from './ShouldFixReview4Findings';
