@@ -62,7 +62,18 @@ export {
   ShouldYieldOnSelfWakeUp,
   ShouldYieldBaseLoopOnSelfWakeUp
 } from './ShouldLoopWithoutWaiting';
-export { ShouldReplay200Steps, ShouldReplay200Passes } from './ShouldReplay200Histories';
+export {
+  ShouldReplay200Steps,
+  ShouldReplay200Passes,
+  ShouldReplay200Child,
+  ShouldReplay200Parent,
+  ShouldReplay200Memo,
+  ShouldReplay200Base,
+  ShouldReplay200Uws,
+  ShouldReplay200Token,
+  ShouldReplay200Race,
+  ShouldReplay200Block
+} from './ShouldReplay200Histories';
 export {
   ShouldReportOwnWriteChild,
   ShouldReceiveChildOwnWrite,

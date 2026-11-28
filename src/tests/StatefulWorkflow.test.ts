@@ -1187,28 +1187,69 @@ describe('StatefulWorkflow', () => {
 
   describe('2.0.1 replay of 2.0.0 histories', () => {
     // Histories recorded on 2.0.0 (57ff7e1) with src/tests/testWorkflows/ShouldReplay200Histories.ts. 2.0.1 changes the
-    // commands these runs issue, so it must replay them with 2.0.0's behaviour (Temporal patched(PATCH_2_0_1)).
-    const loadHistory = (name: string) =>
-      historyFromJSON(
-        JSON.parse(fs.readFileSync(path.resolve(__dirname, `fixtures/histories/2.0.0-${name}.json`), 'utf8'))
-      );
-
-    it('Should replay 2.0.0 histories without a nondeterminism error', async () => {
-      const histories = ['ShouldReplay200Steps', 'ShouldReplay200Passes'].map((name) => ({
-        workflowId: name,
-        history: loadHistory(name)
-      }));
+    // commands these runs issue, so it must replay them with 2.0.0's behaviour (Temporal patched(PATCH_2_0_1)). Each
+    // pins at least one gate: removing it, or taking the 2.0.1 path for it, fails at least one replay here.
+    //   Steps: the 2.5 s sleep after a pass that leaves changes (also Parent, ParentChild, UwsChild).
+    //   ParentSignalWithStart: dispatch order and managed paths on first need (2.0.0 drops the signal's listing).
+    //   Memo: a memo property's write wakes the loop.
+    //   Parent, Race, Uws: an action applies queued changes first.
+    //   Race: the wake-up consumed after the wait.
+    //   Passes, Base, Token, Block: the wake-up and update timing of StatefulWorkflow and the base Workflow loop.
+    const loadHistory = (file: string) =>
+      historyFromJSON(JSON.parse(fs.readFileSync(path.resolve(__dirname, `fixtures/histories/${file}.json`), 'utf8')));
+    const replay = async (files: string[]) => {
       const results = [];
       for await (const result of Worker.runReplayHistories(
         { workflowsPath: path.resolve(__dirname, './testWorkflows') },
-        histories
+        files.map((file) => ({ workflowId: file, history: loadHistory(file) }))
       )) {
         results.push({ workflowId: result.workflowId, error: result.error?.message });
       }
-      expect(results).toEqual([
-        { workflowId: 'ShouldReplay200Steps', error: undefined },
-        { workflowId: 'ShouldReplay200Passes', error: undefined }
-      ]);
+      return results;
+    };
+    const patchMarkers = (file: string) =>
+      loadHistory(file).events.filter(
+        (event) =>
+          event.markerRecordedEventAttributes?.markerName === 'core_patch' &&
+          Object.values(event.markerRecordedEventAttributes.details ?? {})
+            .flatMap((payloads) => payloads.payloads ?? [])
+            .some((payload) =>
+              Buffer.from(payload.data ?? [])
+                .toString('utf8')
+                .includes(PATCH_2_0_1)
+            )
+      ).length;
+
+    const histories200 = [
+      'Steps',
+      'Passes',
+      'Parent',
+      'ParentChild',
+      'ParentSignalWithStart',
+      'Memo',
+      'Base',
+      'Uws',
+      'UwsChild',
+      'Token',
+      'Race',
+      'Block'
+    ].map((name) => `2.0.0-ShouldReplay200${name}`);
+
+    it('Should replay 2.0.0 histories without a nondeterminism error', async () => {
+      for (const file of histories200) {
+        expect(patchMarkers(file)).toBe(0);
+      }
+      expect(await replay(histories200)).toEqual(histories200.map((workflowId) => ({ workflowId, error: undefined })));
+    });
+
+    it('Should replay 2.0.1 histories, with the patch marker where it was recorded', async () => {
+      // Recorded on the 2.0.1 branch after the third review's fixes: they pin where patched(PATCH_2_0_1) is called and
+      // the 2.0.1 path's commands for an action during state processing and an action that waits for a signal.
+      const histories201 = ['Race', 'Block'].map((name) => `2.0.1-ShouldReplay200${name}`);
+      for (const file of histories201) {
+        expect(patchMarkers(file)).toBe(1);
+      }
+      expect(await replay(histories201)).toEqual(histories201.map((workflowId) => ({ workflowId, error: undefined })));
     });
 
     it('Should take the 2.0.1 path in a new run', async () => {
