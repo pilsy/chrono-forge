@@ -100,12 +100,20 @@ const result = await this.runAction('addItem', { name: 'Widget', quantity: 10 })
 
 When an action is executed through the `runAction` method, the following occurs:
 
-1. The `actionRunning` flag is set to prevent concurrent execution of actions.
-2. The specified action method is called with the provided input.
-3. Any errors during execution are caught and logged.
-4. The `pendingIteration` flag is set to trigger a state update cycle.
-5. The system waits for any pending state operations to complete.
-6. The result is returned to the caller, or any error is propagated.
+1. The `actionRunning` guard is set first. While any action runs, the workflow loop doesn't process state or run
+   `execute()`. Actions don't wait for each other: since 2.0.1 the guard counts running actions, so two actions can
+   run at once, and an action that waits for another one (for example `submit` waiting for `approve`) doesn't block it.
+2. Since 2.0.1, changes still queued are applied first, so the action sees the latest state. In an update-with-start,
+   that is the workflow's start data. The action waits only for state processing already in progress, not for other
+   actions.
+3. The specified action method is called with the provided input.
+4. Any errors during execution are caught and logged.
+5. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
+6. The system waits for the loop to pick up the changes and for any pending state operations to complete.
+7. The result is returned to the caller, or any error is propagated.
+
+Keep an action short: don't wait inside it for state that the loop has to process, because the loop doesn't process
+state while the action runs. Return, and let `execute()` react to the change.
 
 ### Error Handling
 

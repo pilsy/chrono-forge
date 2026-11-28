@@ -193,12 +193,13 @@ The validator runs as the Update's validator, before the Update is accepted. If 
 When an action is executed, the following occurs:
 
 1. If a validator exists for the action, it runs first; if it throws, the Update is rejected and nothing below happens.
-2. In `StatefulWorkflow`, the `actionRunning` flag is set to prevent concurrent execution of blocking actions.
-3. The action method is called with the provided input. On a plain `Workflow`, its result or error goes straight back to the caller; the remaining steps apply to `StatefulWorkflow`.
-4. Any errors during execution are caught and logged.
-5. The `pendingIteration` flag is set to trigger a state update cycle.
-6. The system waits for any pending state operations to complete.
-7. The result is returned to the caller, or any error is propagated.
+2. In `StatefulWorkflow`, the `actionRunning` guard is set: while any action runs, the workflow loop doesn't process state or run `execute()`. Since 2.0.1 the guard counts running actions; actions don't wait for each other, so an action that waits for another one doesn't block it.
+3. In `StatefulWorkflow` (2.0.1), changes still queued (such as the start data in an update-with-start) are applied first, so the action sees the latest state.
+4. The action method is called with the provided input. On a plain `Workflow`, its result or error goes straight back to the caller; the remaining steps apply to `StatefulWorkflow`.
+5. Any errors during execution are caught and logged.
+6. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
+7. The system waits for the loop to pick up the changes and for any pending state operations to complete.
+8. The result is returned to the caller, or any error is propagated.
 
 #### **Best Practices for Using Actions**
 

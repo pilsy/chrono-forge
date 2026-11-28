@@ -911,10 +911,13 @@ describe('StatefulWorkflow', () => {
       const listingId = uuid4();
       const data = { id: userId, listings: [{ id: listingId, name: 'Listing' }] };
       const handle = await execute(workflows.ShouldBindProcessData, { id: userId, entityName: 'User', data });
-      await sleep(3000);
+      const child = getClient().workflow.getHandle(`Listing-${listingId}`);
 
-      const childState = await getClient().workflow.getHandle(`Listing-${listingId}`).query('state');
-      expect(childState.Listing[listingId].name).toEqual(`Listing via ${userId}`);
+      const name = await waitFor(
+        async () => (await child.query('state')).Listing?.[listingId]?.name,
+        (value) => value === `Listing via ${userId}`
+      );
+      expect(name).toEqual(`Listing via ${userId}`);
       await handle.terminate('test done'); // also ends the child (parent close policy)
     });
 
@@ -937,10 +940,14 @@ describe('StatefulWorkflow', () => {
         ]
       };
       const handle = await execute(workflows.ShouldSkipExistingChild, { id: userId, entityName: 'User', data });
-      await sleep(3000);
 
       const second = client.workflow.getHandle(`Listing-${newId}`);
-      expect((await second.describe()).status.name).toBe('RUNNING');
+      expect(
+        await waitFor(
+          () => statusOf(second),
+          (status) => status === 'RUNNING'
+        )
+      ).toBe('RUNNING');
       expect((await existing.describe()).runId).toEqual(existing.firstExecutionRunId);
       expect((await handle.describe()).status.name).toBe('RUNNING');
       // Ending the parent also ends its child; the pre-existing workflow is not its child.
@@ -952,13 +959,29 @@ describe('StatefulWorkflow', () => {
       const listingId = uuid4();
       const data = { id: userId, listings: [{ id: listingId, name: 'Listing' }] };
       const handle = await execute(workflows.ShouldUseStrictChildren, { id: userId, entityName: 'User', data });
-      await sleep(3000);
-      const child = getClient().workflow.getHandle(`Listing-${listingId}`);
-      expect((await child.describe()).status.name).toBe('RUNNING');
+      const child = getClient().workflow.getHandle(`Listing-${listingId}`); // the latest run
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status === 'RUNNING'
+        )
+      ).toBe('RUNNING');
 
       await child.cancel();
-      await sleep(4000);
-      expect((await child.describe()).status.name).toBe('CANCELLED');
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status === 'CANCELLED'
+        )
+      ).toBe('CANCELLED');
+      // Not started again: a restart would show a new run within a few seconds.
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status !== 'CANCELLED',
+          4000
+        )
+      ).toBe('CANCELLED');
       await handle.terminate('test done');
     });
 
@@ -967,11 +990,29 @@ describe('StatefulWorkflow', () => {
       const listingId = uuid4();
       const data = { id: userId, listings: [{ id: listingId, name: 'Listing' }] };
       const handle = await execute(workflows.ShouldUseStrictChildren, { id: userId, entityName: 'User', data });
-      await sleep(3000);
-      await handle.terminate('test done');
-      await sleep(1000);
       const child = getClient().workflow.getHandle(`Listing-${listingId}`);
-      expect((await child.describe()).status.name).toBe('RUNNING');
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status === 'RUNNING'
+        )
+      ).toBe('RUNNING');
+
+      await handle.terminate('test done');
+      expect(
+        await waitFor(
+          () => statusOf(handle),
+          (status) => status === 'TERMINATED'
+        )
+      ).toBe('TERMINATED');
+      // Under TERMINATE the child would be terminated with its parent; under ABANDON it keeps running.
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status !== 'RUNNING',
+          2000
+        )
+      ).toBe('RUNNING');
       await child.terminate('test done');
     });
 
@@ -988,12 +1029,17 @@ describe('StatefulWorkflow', () => {
           { data: { id: userId, listings: [{ id: listingId, name: 'From the signal' }] }, entityName: 'User' }
         ]
       });
-      await sleep(3000);
 
+      const child = client.workflow.getHandle(`Listing-${listingId}`);
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status === 'RUNNING'
+        )
+      ).toBe('RUNNING');
       const state = await handle.query('state');
       expect(state.User[userId].listings).toEqual([listingId]);
       expect(state.Listing[listingId].name).toEqual('From the signal');
-      expect((await client.workflow.getHandle(`Listing-${listingId}`).describe()).status.name).toBe('RUNNING');
       await handle.terminate('test done');
     });
 
@@ -1010,10 +1056,12 @@ describe('StatefulWorkflow', () => {
           { data: { id: userId, listings: [{ id: listingId, name: 'From the signal' }] }, entityName: 'User' }
         ]
       });
-      await sleep(5000);
 
-      const state = await handle.query('state');
-      expect(state.User[userId]).toMatchObject({ listings: [listingId], seen: 1 });
+      const user = await waitFor(
+        async () => (await handle.query('state')).User?.[userId],
+        (value) => value?.seen === 1
+      );
+      expect(user).toMatchObject({ listings: [listingId], seen: 1 });
       await handle.terminate('test done');
     });
 
@@ -1033,11 +1081,16 @@ describe('StatefulWorkflow', () => {
       });
       expect(result).toEqual({ count: 1 });
       const handle = await startWorkflowOperation.workflowHandle();
-      await sleep(3000);
 
+      const child = client.workflow.getHandle(`Listing-${listingId}`);
+      expect(
+        await waitFor(
+          () => statusOf(child),
+          (status) => status === 'RUNNING'
+        )
+      ).toBe('RUNNING');
       const state = await handle.query('state');
       expect(state.User[userId]).toMatchObject({ name: 'Start', listings: [listingId] });
-      expect((await client.workflow.getHandle(`Listing-${listingId}`).describe()).status.name).toBe('RUNNING');
       await handle.terminate('test done');
     });
   });
@@ -1053,10 +1106,12 @@ describe('StatefulWorkflow', () => {
         workflowId: `User-${userId}`,
         args: [{ id: userId, entityName: 'User', data: { id: userId, step: 0 } }]
       });
-      await sleep(2000);
 
-      const state = await handle.query('state');
-      expect(state.User[userId].step).toBe(3);
+      const step = await waitFor(
+        async () => (await handle.query('state')).User?.[userId]?.step,
+        (value) => value === 3
+      );
+      expect(step).toBe(3);
       expect(await timersStarted(handle)).toBe(0);
       await handle.terminate('test done');
     });
@@ -1088,14 +1143,22 @@ describe('StatefulWorkflow', () => {
         workflowId: `User-${userId}`,
         args: [{ id: userId, entityName: 'User', data: { id: userId, name: 'a' } }]
       });
-      await sleep(2000);
+      expect(
+        await waitFor(
+          () => handle.query('iteration'),
+          (iteration) => iteration >= 1
+        )
+      ).toBe(1);
       expect(await handle.query('passes')).toBe(1);
-      expect(await handle.query('iteration')).toBe(1);
 
       await handle.signal('update', { data: { id: userId, name: 'b' }, entityName: 'User' });
-      await sleep(2000);
+      expect(
+        await waitFor(
+          () => handle.query('iteration'),
+          (iteration) => iteration >= 2
+        )
+      ).toBe(2);
       expect(await handle.query('passes')).toBe(2);
-      expect(await handle.query('iteration')).toBe(2);
       await handle.terminate('test done');
     });
   });
@@ -1108,10 +1171,13 @@ describe('StatefulWorkflow', () => {
         workflowId: `User-${userId}`,
         args: [{ id: userId, entityName: 'User', data: { id: userId } }]
       });
-      await sleep(8000);
-
-      // 12 passes, 11 of them woken by execute() itself: a sleep after passes 5 and 10 (maxImmediatePasses 5).
-      expect(await handle.query('passes')).toBe(12);
+      // 12 passes, 11 of them woken by execute() itself: a short timer after passes 5 and 10 (maxImmediatePasses 5).
+      expect(
+        await waitFor(
+          () => handle.query('passes'),
+          (passes) => passes >= 12
+        )
+      ).toBe(12);
       const { events } = await handle.fetchHistory();
       expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(2);
       expect((await handle.describe()).status.name).toBe('RUNNING');
@@ -1152,10 +1218,12 @@ describe('StatefulWorkflow', () => {
         workflowId: `User-${userId}`,
         args: [{ id: userId, entityName: 'User', data: { id: userId, step: 0 } }]
       });
-      await sleep(2000);
 
-      const state = await handle.query('state');
-      expect(state.User[userId].step).toBe(2);
+      const step = await waitFor(
+        async () => (await handle.query('state')).User?.[userId]?.step,
+        (value) => value === 2
+      );
+      expect(step).toBe(2);
       const { events } = await handle.fetchHistory();
       expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(0);
       const markers = events.filter((event) => event.markerRecordedEventAttributes?.markerName === 'core_patch');

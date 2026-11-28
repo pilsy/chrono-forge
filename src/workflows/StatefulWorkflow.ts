@@ -2253,38 +2253,6 @@ export abstract class StatefulWorkflow<
     }
   }
 
-  /**
-   * Configures the managed paths for entity processing based on a given parent schema.
-   *
-   * This function initializes the `managedPaths` with details extracted from a defined
-   * parent schema, setting up configuration for handling nested entity paths and their
-   * associated workflows.
-   *
-   * ## Parameters
-   * - `parentSchema`: The schema object that includes a nested `schema` property specifying child schemas.
-   *   Each child schema must define `_idAttribute` and `_key` for configuration.
-   *
-   * ## Return
-   * - This function does not return a value but populates the `managedPaths` property.
-   *
-   * ## Method Details
-   * - Logs a debug message to record the initiation of managed path configuration, providing context on the entity.
-   * - Validates the existence of a `schema` property within the `parentSchema`, throwing an error if absent.
-   * - Iterates over the child schemas described within `parentSchema.schema`, processing each to populate `managedPaths`:
-   *   - Determines if the schema represents an array to set the `isMany` property.
-   *   - Configures individual path settings, including the path, identifier attribute, workflow type, auto-start settings,
-   *     and entity name, combining these with any pre-existing configurations from `managedPaths`.
-   *
-   * ## Usage Example
-   * ```typescript
-   * configureManagedPaths(entityParentSchema);
-   * ```
-   *
-   * ## Notes
-   * - Assumes that each child schema provides essential attributes (`_idAttribute` and `_key`) for managing workflows.
-   * - The method relies on the structure provided by `parentSchema` to accurately configure management paths
-   *   necessary for processing entity states.
-   */
   private managedPathsConfigured = false;
 
   /**
@@ -2335,6 +2303,38 @@ export abstract class StatefulWorkflow<
     }
   }
 
+  /**
+   * Configures the managed paths for entity processing based on a given parent schema.
+   *
+   * This function initializes the `managedPaths` with details extracted from a defined
+   * parent schema, setting up configuration for handling nested entity paths and their
+   * associated workflows.
+   *
+   * ## Parameters
+   * - `parentSchema`: The schema object that includes a nested `schema` property specifying child schemas.
+   *   Each child schema must define `_idAttribute` and `_key` for configuration.
+   *
+   * ## Return
+   * - This function does not return a value but populates the `managedPaths` property.
+   *
+   * ## Method Details
+   * - Logs a debug message to record the initiation of managed path configuration, providing context on the entity.
+   * - Validates the existence of a `schema` property within the `parentSchema`, throwing an error if absent.
+   * - Iterates over the child schemas described within `parentSchema.schema`, processing each to populate `managedPaths`:
+   *   - Determines if the schema represents an array to set the `isMany` property.
+   *   - Configures individual path settings, including the path, identifier attribute, workflow type, auto-start settings,
+   *     and entity name, combining these with any pre-existing configurations from `managedPaths`.
+   *
+   * ## Usage Example
+   * ```typescript
+   * configureManagedPaths(entityParentSchema);
+   * ```
+   *
+   * ## Notes
+   * - Assumes that each child schema provides essential attributes (`_idAttribute` and `_key`) for managing workflows.
+   * - The method relies on the structure provided by `parentSchema` to accurately configure management paths
+   *   necessary for processing entity states.
+   */
   protected configureManagedPaths(
     parentSchema: Schema & { schema?: { [key: string]: Schema & [{ _idAttribute: string; _key: string }] } }
   ): void {
