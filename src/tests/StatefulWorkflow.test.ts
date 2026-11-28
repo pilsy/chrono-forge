@@ -1191,7 +1191,8 @@ describe('StatefulWorkflow', () => {
     // pins at least one gate: removing it, or taking the 2.0.1 path for it, fails at least one replay here.
     //   Steps: the 2.5 s sleep after a pass that leaves changes (also Parent, ParentChild, UwsChild).
     //   ParentSignalWithStart: dispatch order and managed paths on first need (2.0.0 drops the signal's listing).
-    //   Memo: a memo property's write wakes the loop.
+    //   Memo: memo writes from execute(), a custom signal and the property's own signal. (The memo setter's gate is no
+    //   longer caught: 2.0.0 drops a wake-up set during execute(), the only place the two paths differ.)
     //   Parent, Race, Uws: an action applies queued changes first.
     //   Race: the wake-up consumed after the wait.
     //   Passes, Base, Token, Block: the wake-up and update timing of StatefulWorkflow and the base Workflow loop.
