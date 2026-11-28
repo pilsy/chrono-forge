@@ -149,6 +149,12 @@ export class StateManager extends EventEmitter {
   private readonly _queue: Queue<QueueItem> = new Queue();
 
   /**
+   * 2.0.1: apply changes in the order they were dispatched (see `dispatch`). A StatefulWorkflow sets it to false for a
+   * run recorded on 2.0.0, which keeps 2.0.0's order on replay.
+   */
+  public orderedDispatch = true;
+
+  /**
    * Gets the current action queue
    * @returns Array of pending QueueItems
    */
@@ -168,11 +174,36 @@ export class StateManager extends EventEmitter {
     const actionArray = Array.isArray(actions) ? actions : [actions];
     const queueItems = actionArray.map((action) => ({ action, origin }));
 
+    if (!this.orderedDispatch) {
+      // 2.0.0 (a workflow run recorded before 2.0.1): a sync dispatch applies its own changes at once.
+      if (sync && !this._processing) {
+        await this.processChanges(queueItems);
+      } else {
+        queueItems.forEach((item) => this._queue.enqueue(item));
+      }
+      return;
+    }
+
     // 2.0.1: changes apply in the order they were dispatched. A sync dispatch used to apply its own changes at once,
     // ahead of changes already queued (such as a workflow's start data), which were then merged over it.
-    queueItems.forEach((item) => this._queue.enqueue(item));
     if (sync && !this._processing) {
-      await this.processChanges();
+      // Two batches: the changes already queued, then this dispatch's. One batch merged their origins, and a batch that
+      // includes this instance's own ID emits no per-entity events, so an outside change queued behind the workflow's
+      // own write lost its events (such as `Listing.*:added`).
+      const earlier: QueueItem[] = [];
+      while (this._queue.length > 0) {
+        earlier.push(this._queue.dequeue() as QueueItem);
+      }
+      this._processing = true;
+      while (earlier.length > 0) {
+        await this.applyChanges(earlier);
+      }
+      while (queueItems.length > 0) {
+        await this.applyChanges(queueItems);
+      }
+      this._processing = false;
+    } else {
+      queueItems.forEach((item) => this._queue.enqueue(item));
     }
   }
 
@@ -184,11 +215,18 @@ export class StateManager extends EventEmitter {
    * @returns Promise that resolves when processing is complete
    */
   async processChanges(items?: QueueItem[]): Promise<void> {
-    const origins: Set<string> = new Set();
-    const pendingChanges = items ?? this._queue;
-    const previousState = this._state;
-
     this._processing = true;
+    await this.applyChanges(items ?? this._queue);
+    this._processing = false;
+  }
+
+  /**
+   * Applies one batch of changes (up to 100) and emits their state change events. The caller sets `processing`.
+   * @param pendingChanges - The queue or array to take the changes from
+   */
+  private async applyChanges(pendingChanges: Queue<QueueItem> | QueueItem[]): Promise<void> {
+    const origins: Set<string> = new Set();
+    const previousState = this._state;
 
     let newState;
     let itemsProcessed = 0;
@@ -209,8 +247,6 @@ export class StateManager extends EventEmitter {
     if (newState && newState !== this._state) {
       await this.handleStateChange(newState, previousState, origins);
     }
-
-    this._processing = false;
   }
 
   /**

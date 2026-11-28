@@ -170,8 +170,23 @@ export function Temporal(options?: TemporalOptions) {
  * @template P - Type of input parameters for the workflow constructor.
  * @template O - Type of configuration options for the workflow.
  */
+/**
+ * Temporal patch ID for the 2.0.1 changes to the commands a workflow issues. See `Workflow.forge201`. Never rename it:
+ * a run's history records it.
+ */
+export const PATCH_2_0_1 = 'chrono-forge-2.0.1';
+
 export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
   protected workflowType!: string;
+
+  /**
+   * 2.0.1: whether this run uses the 2.0.1 behaviour that changes the commands it issues (the loop's wake-ups and
+   * passes, the order state changes apply in, when start data is applied, managed children). Decided once per run, in
+   * the constructor, with Temporal's `patched(PATCH_2_0_1)`: a run started on 2.0.0 replays and goes on with 2.0.0's
+   * behaviour, so upgrading doesn't fail it with a nondeterminism error; its next continue-as-new takes 2.0.1's.
+   * Outside a workflow (unit tests) it is true.
+   */
+  protected readonly forge201: boolean;
 
   /**
    * Map to keep track of child workflow handles.
@@ -464,6 +479,7 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
     super();
     this.args = args;
     this.options = options;
+    this.forge201 = workflow.inWorkflowContext() ? workflow.patched(PATCH_2_0_1) : true;
 
     if (args && typeof args === 'object') {
       // @ts-ignore
@@ -627,6 +643,11 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
 
     try {
       while (this.iteration <= this.maxIterations) {
+        if (!this.forge201 && this.pendingIteration) {
+          // 2.0.0 (a run recorded before 2.0.1): clear the wake-up before the wait.
+          this.pendingIteration = false;
+        }
+
         await workflow.condition(
           () =>
             (typeof (this as any).condition === 'function' && (this as any).condition()) ||
@@ -638,10 +659,12 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           // @ts-ignore
           this.conditionTimeout ?? undefined
         );
-        // 2.0.1: consume the wake-up after the wait, as StatefulWorkflow does. 2.0 cleared it before the wait and again
-        // after execute(), so a wake-up set by a signal while execute() ran was dropped and the loop slept with work
-        // pending.
-        this.pendingIteration = false;
+        if (this.forge201) {
+          // 2.0.1: consume the wake-up after the wait, as StatefulWorkflow does. 2.0 cleared it before the wait and
+          // again after execute(), so a wake-up set by a signal while execute() ran was dropped and the loop slept with
+          // work pending.
+          this.pendingIteration = false;
+        }
 
         await this.waitWhilePaused();
 
@@ -674,6 +697,11 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
 
         if (this.pendingUpdate) {
           this.pendingUpdate = false;
+        }
+
+        if (!this.forge201 && this.pendingIteration) {
+          // 2.0.0 (a run recorded before 2.0.1): clear the wake-up after execute() too.
+          this.pendingIteration = false;
         }
       }
 

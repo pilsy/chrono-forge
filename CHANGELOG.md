@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Upgrading from 2.0.0
+
+- Workflows already running on 2.0.0 keep working: every change below that alters the commands a workflow issues is
+  gated by Temporal's `patched('chrono-forge-2.0.1')` (exported as `PATCH_2_0_1`). A run started on 2.0.0 replays and
+  continues with 2.0.0's behaviour; its next continue-as-new, and every new run, gets 2.0.1's. Without the gate, a
+  StatefulWorkflow whose `execute()` writes state failed replay with `TMPRL1100` and got stuck.
+
 ### Added
 
 - `StatefulWorkflow`: `children: { strict: true }` (opt-in; planned as the default in 3.0). Managed children then default
@@ -15,11 +22,14 @@
   instead of having it merged over their changes. Managed paths are configured on first need, and an `@Action` first
   applies queued changes, so it sees the start data.
 - `StateManager.dispatch`: changes apply in the order they were dispatched; a sync dispatch no longer jumps ahead of
-  changes already queued.
+  changes already queued. The queued changes and the sync dispatch's are applied as two batches, so each keeps its own
+  origins and per-entity events (such as `Listing.*:added`) of an outside change still fire after the workflow's own
+  queued write.
 - `StatefulWorkflow`: when `execute()` leaves changes pending, the loop applies them in another pass at once instead of
   sleeping 2.5 s first. A state machine that writes one step per pass no longer waits about 8 s per task. After 100
   such passes in a row (`maxImmediatePasses`) the loop still sleeps once, so an `execute()` that writes on every pass
-  yields instead of tripping Temporal's deadlock detector.
+  yields instead of tripping Temporal's deadlock detector. A pass woken by a wake-up set while `execute()` ran (by
+  `execute()` itself or a signal) counts toward the same limit. `execute()` runs once per change the loop applies.
 
 ### Fixed
 

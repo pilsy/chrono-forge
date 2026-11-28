@@ -56,3 +56,33 @@ export class ShouldKeepWakeUpDuringExecute extends Workflow {
     return this.passes;
   }
 }
+
+/** 2.0.1: execute() runs once per change the loop applies itself (54c289c ran it twice). */
+@Temporal({ schemaName: 'User' })
+export class ShouldExecuteOncePerChange extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+
+  @Property({ set: false })
+  protected passes = 0;
+
+  async execute() {
+    this.passes++;
+  }
+}
+
+/** 2.0.1: an execute() that wakes the loop itself counts toward the immediate-pass guard and still yields. */
+@Temporal({ schemaName: 'User' })
+export class ShouldYieldOnSelfWakeUp extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+  protected maxImmediatePasses = 5;
+
+  @Property({ set: false })
+  protected passes = 0;
+
+  async execute() {
+    this.passes++;
+    if (this.passes < 12) {
+      this.pendingIteration = true;
+    }
+  }
+}

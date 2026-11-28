@@ -38,6 +38,38 @@ describe('StateManager', () => {
     await stateManager.processChanges();
   }
 
+  describe('2.0.1 dispatch batches', () => {
+    it('Should emit per-entity events for an outside change dispatched after a queued own change', async () => {
+      const seen: string[] = [];
+      stateManager.on('Listing.*:added', (details: any) => seen.push(`Listing added: ${details.origins.join(',')}`));
+      stateManager.on('stateChange', (details: any) => seen.push(`stateChange: ${details.changeOrigins.join(',')}`));
+      const userId = v4();
+      const listingId = v4();
+
+      // The workflow's own write, queued (as a proxy write from execute() is), then an outside sync dispatch.
+      await stateManager.dispatch(
+        updateNormalizedEntities({ User: { [userId]: { id: userId, step: 1 } } }, '$merge'),
+        false,
+        stateManager.instanceId
+      );
+      await stateManager.dispatch(
+        updateNormalizedEntities({ Listing: { [listingId]: { id: listingId } } }, '$merge'),
+        true,
+        'external'
+      );
+
+      expect(seen).toEqual([
+        `stateChange: ${stateManager.instanceId}`,
+        'Listing added: external',
+        'stateChange: external'
+      ]);
+      expect(stateManager.state.User[userId]).toEqual({ id: userId, step: 1 });
+      expect(stateManager.state.Listing[listingId]).toEqual({ id: listingId });
+      expect(stateManager.queue.length).toBe(0);
+      expect(stateManager.processing).toBe(false);
+    });
+  });
+
   describe('Instance Management', () => {
     it('should create and retrieve the same instance', () => {
       const instance1 = StateManager.getInstance('test1');

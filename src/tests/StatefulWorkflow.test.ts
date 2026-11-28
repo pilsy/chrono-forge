@@ -11,6 +11,11 @@ import { getCompositeKey, getMemo, limitRecursion } from '../utils';
 import { TestAction } from './testWorkflows/ShouldExecuteStateful';
 import { omit } from 'lodash';
 import { WithStartWorkflowOperation } from '@temporalio/client';
+import { Worker } from '@temporalio/worker';
+import { historyFromJSON } from '@temporalio/common/lib/proto-utils';
+import fs from 'fs';
+import path from 'path';
+import { PATCH_2_0_1 } from '../workflows';
 
 describe('StatefulWorkflow', () => {
   let execute: (
@@ -1046,6 +1051,95 @@ describe('StatefulWorkflow', () => {
       expect(state.User[userId].step).toBeGreaterThanOrEqual(100);
       expect(await timersStarted(handle)).toBeGreaterThanOrEqual(1);
       expect((await handle.describe()).status.name).toBe('RUNNING');
+      await handle.terminate('test done');
+    });
+  });
+
+  describe('2.0.1 review fixes', () => {
+    it('Should run execute() once per change the loop applies itself', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldExecuteOncePerChange, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, name: 'a' } }]
+      });
+      await sleep(2000);
+      expect(await handle.query('passes')).toBe(1);
+      expect(await handle.query('iteration')).toBe(1);
+
+      await handle.signal('update', { data: { id: userId, name: 'b' }, entityName: 'User' });
+      await sleep(2000);
+      expect(await handle.query('passes')).toBe(2);
+      expect(await handle.query('iteration')).toBe(2);
+      await handle.terminate('test done');
+    });
+  });
+
+  describe('2.0.1 review fixes: self wake-up', () => {
+    it('Should count a wake-up set by execute() toward the immediate-pass guard', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldYieldOnSelfWakeUp, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      await sleep(8000);
+
+      // 12 passes, 11 of them woken by execute() itself: a sleep after passes 5 and 10 (maxImmediatePasses 5).
+      expect(await handle.query('passes')).toBe(12);
+      const { events } = await handle.fetchHistory();
+      expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(2);
+      expect((await handle.describe()).status.name).toBe('RUNNING');
+      await handle.terminate('test done');
+    });
+  });
+
+  describe('2.0.1 replay of 2.0.0 histories', () => {
+    // Histories recorded on 2.0.0 (57ff7e1) with src/tests/testWorkflows/ShouldReplay200Histories.ts. 2.0.1 changes the
+    // commands these runs issue, so it must replay them with 2.0.0's behaviour (Temporal patched(PATCH_2_0_1)).
+    const loadHistory = (name: string) =>
+      historyFromJSON(
+        JSON.parse(fs.readFileSync(path.resolve(__dirname, `fixtures/histories/2.0.0-${name}.json`), 'utf8'))
+      );
+
+    it('Should replay 2.0.0 histories without a nondeterminism error', async () => {
+      const histories = ['ShouldReplay200Steps', 'ShouldReplay200Passes'].map((name) => ({
+        workflowId: name,
+        history: loadHistory(name)
+      }));
+      const results = [];
+      for await (const result of Worker.runReplayHistories(
+        { workflowsPath: path.resolve(__dirname, './testWorkflows') },
+        histories
+      )) {
+        results.push({ workflowId: result.workflowId, error: result.error?.message });
+      }
+      expect(results).toEqual([
+        { workflowId: 'ShouldReplay200Steps', error: undefined },
+        { workflowId: 'ShouldReplay200Passes', error: undefined }
+      ]);
+    });
+
+    it('Should take the 2.0.1 path in a new run', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldReplay200Steps, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, step: 0 } }]
+      });
+      await sleep(2000);
+
+      const state = await handle.query('state');
+      expect(state.User[userId].step).toBe(2);
+      const { events } = await handle.fetchHistory();
+      expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(0);
+      const markers = events.filter((event) => event.markerRecordedEventAttributes?.markerName === 'core_patch');
+      expect(markers).toHaveLength(1);
+      const details = Object.values(markers[0].markerRecordedEventAttributes.details ?? {})
+        .flatMap((payloads) => payloads.payloads ?? [])
+        .map((payload) => Buffer.from(payload.data ?? []).toString('utf8'))
+        .join(' ');
+      expect(details).toContain(PATCH_2_0_1);
       await handle.terminate('test done');
     });
   });

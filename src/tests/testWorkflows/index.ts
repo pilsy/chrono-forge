@@ -57,5 +57,8 @@ export {
 export {
   ShouldStepWithoutSleeping,
   ShouldYieldOnRunawayChanges,
-  ShouldKeepWakeUpDuringExecute
+  ShouldKeepWakeUpDuringExecute,
+  ShouldExecuteOncePerChange,
+  ShouldYieldOnSelfWakeUp
 } from './ShouldLoopWithoutWaiting';
+export { ShouldReplay200Steps, ShouldReplay200Passes } from './ShouldReplay200Histories';
