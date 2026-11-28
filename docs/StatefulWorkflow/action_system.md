@@ -101,8 +101,10 @@ const result = await this.runAction('addItem', { name: 'Widget', quantity: 10 })
 When an action is executed through the `runAction` method, the following occurs:
 
 1. The `actionRunning` guard is set first. While any action runs, the workflow loop doesn't start processing state
-   or start `execute()`. An action that arrives while `execute()` already runs still overlaps it, as in 2.0.0. Actions don't wait for each other: since 2.0.1 the guard counts running actions, so two actions can
-   run at once, and an action that waits for another one (for example `submit` waiting for `approve`) doesn't block it.
+   or start `execute()`. An action that arrives while `execute()` already runs still overlaps it, as in 2.0.0.
+   Actions don't wait for each other: since 2.0.1 the guard counts running actions, so two actions can run at once,
+   and an action that waits for another one (for example `submit` waiting for `approve`) doesn't block it. If actions
+   keep overlapping, so that one is always running, `execute()` can be held off indefinitely.
 2. Since 2.0.1, changes still queued are applied first, so the action sees the latest state. In an update-with-start,
    that is the workflow's start data. The action waits only for state processing already in progress, not for other
    actions.
@@ -110,8 +112,8 @@ When an action is executed through the `runAction` method, the following occurs:
 4. Any errors during execution are caught and logged.
 5. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
 6. The system waits for the loop to pick up the changes and for any pending state operations to complete. Since
-   2.0.1, if other actions are still running, the action applies its changes itself and returns at once instead;
-   the loop picks them up when the last action ends.
+   2.0.1, if other actions are still running, or one starts while it waits, the action applies its changes itself
+   and returns instead; the loop picks them up when the last action ends.
 7. The result is returned to the caller, or any error is propagated.
 
 Keep an action short: don't wait inside it for state that the loop has to process, because the loop doesn't process

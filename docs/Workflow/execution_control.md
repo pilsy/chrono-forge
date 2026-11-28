@@ -170,9 +170,10 @@ waits until something wakes it: `pendingIteration`, `pendingUpdate`, a status ch
 - **Lower `maxImmediatePasses` for a large state.** A `StatefulWorkflow` re-diffs its whole state every pass, which
   takes about 100 ms with 20,000 entities. Keep `maxImmediatePasses` × the cost of one pass well below 5 s. Workflow code
   can't measure time deterministically, so the limit is a count.
-- **Writing a memo-backed `@Property` inside `execute()` doesn't wake the loop.** The loop saves the memo after every
-  pass. A write from anywhere else, such as a custom `@Signal` or an `@On` listener, does wake it, so the memo is
-  saved; so does setting such a property by its signal.
+- **A memo-backed `@Property` written while `execute()` runs doesn't wake the loop.** That includes a write by a
+  handler (a custom `@Signal`, an `@On` listener) that runs during one of `execute()`'s `await`s. The memo is saved
+  when the pass ends. A write at any other time wakes the loop, so the memo is saved; so does setting such a property
+  by its signal.
 
 ```typescript
 @Temporal({ schemaName: 'Catalog' })

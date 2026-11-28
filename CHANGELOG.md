@@ -23,9 +23,9 @@
     slept 2.5 s; its passes are now 10 at a time with a short timer between, so its history grows faster. Lower
     `maxImmediatePasses` for a large state (each pass re-diffs the whole state).
   - Setting `pendingIteration` inside `execute()` runs another pass, as documented (2.0.0 cleared it).
-  - Writing a memo-backed `@Property` inside `execute()` no longer wakes the loop (the pass saves the memo anyway).
-    A write from anywhere else, such as a custom `@Signal` or an `@On` listener, still wakes it, as does setting the
-    property by its signal.
+  - A memo-backed `@Property` written while `execute()` runs, including by a handler (a custom `@Signal`, an `@On`
+    listener) that runs during one of its `await`s, no longer wakes the loop; the memo is saved when the pass ends. A
+    write at any other time still wakes the loop, as does setting the property by its signal.
   - Queued state changes apply in dispatch order, in per-origin batches: each batch emits its own events and
     propagates on its own.
   - A sync dispatch (an `update` or `delete` signal, `setState`) and an `@Action`'s pre-processing apply everything
@@ -35,7 +35,8 @@
   - An `@Action` applies queued changes before it runs and doesn't wait for other actions. `execute()` doesn't start
     while any action runs; an action that arrives while `execute()` runs still overlaps it, as in 2.0.0. An action that
     ends while other actions still run applies its changes and returns at once; the loop runs `execute()` when the
-    last one ends.
+    last one ends. The changes it applies then include writes `execute()` queued before an `await`, which take effect
+    at that point.
   - `children.strict` uses `ALLOW_DUPLICATE_FAILED_ONLY` and attaches to children that are already running.
 
 ### Added
