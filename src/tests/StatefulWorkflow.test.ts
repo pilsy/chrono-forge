@@ -1068,11 +1068,13 @@ describe('StatefulWorkflow', () => {
         workflowId: `User-${userId}`,
         args: [{ id: userId, entityName: 'User', data: { id: userId, step: 0 } }]
       });
-      await sleep(4000);
-
-      const state = await handle.query('state');
-      expect(state.User[userId].step).toBeGreaterThanOrEqual(100);
-      expect(await timersStarted(handle)).toBeGreaterThanOrEqual(1);
+      // maxImmediatePasses (10) passes, then a short timer, again and again.
+      const progress = await waitFor(
+        async () => ({ step: (await handle.query('state')).User[userId].step, timers: await timersStarted(handle) }),
+        (value) => value.timers >= 2 && value.step >= 20
+      );
+      expect(progress.timers).toBeGreaterThanOrEqual(2);
+      expect(progress.step).toBeGreaterThanOrEqual(20);
       expect((await handle.describe()).status.name).toBe('RUNNING');
       await handle.terminate('test done');
     });
@@ -1272,6 +1274,67 @@ describe('StatefulWorkflow', () => {
       );
       expect(user).toEqual({ id: userId, name: 'Default name' });
       await handle.terminate('test done');
+    });
+
+    it('Should idle after execute() writes a memo property, and wake for its signal', async () => {
+      const userId = uuid4();
+      const started = await getClient().workflow.start(workflows.ShouldIdleAfterMemoWrite, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      const handle = getClient().workflow.getHandle(`User-${userId}`); // the latest run
+      const first = await waitFor(
+        () => handle.query('passes'),
+        (passes) => passes >= 1
+      );
+      expect(first).toBeGreaterThanOrEqual(1);
+      // Nothing wakes the loop now: it must not run again (it used to run pass after pass and continue-as-new).
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(await handle.query('passes')).toBe(first);
+      expect((await handle.describe()).runId).toBe(started.firstExecutionRunId);
+
+      await handle.signal('note', 'hello');
+      expect(
+        await waitFor(
+          () => handle.query('passes'),
+          (passes) => passes > first
+        )
+      ).toBe(first + 1);
+      expect(await handle.query('note')).toBe('hello');
+      await handle.terminate('test done');
+    });
+
+    it('Should step through a large state without a workflow task hitting the deadlock timeout', async () => {
+      const userId = uuid4();
+      // About 100 ms a pass on 20,000 entities: 10 passes a task take about 1 s; 100 (the old guard) took about 10 s,
+      // past Temporal's 5 s deadlock timeout, and the first workflow task failed with TMPRL1101 on every retry.
+      const limit = 110;
+      const listings = Array.from({ length: 20000 }, (_, i) => ({
+        id: `l${i}`,
+        name: `Listing ${i}`
+      }));
+      const handle = await getClient().workflow.start(workflows.ShouldStepThroughLargeState, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, step: 0, limit, listings } }]
+      });
+      try {
+        const failedTasks = async () =>
+          (await handle.fetchHistory()).events
+            .filter((event) => !!event.workflowTaskFailedEventAttributes)
+            .map((event) => event.workflowTaskFailedEventAttributes.failure?.message);
+        const done = await waitFor(
+          // A query fails while workflow tasks fail, so read the failures first.
+          async () => ({ failed: await failedTasks(), step: await handle.query('step').catch(() => undefined) }),
+          (value) => value.failed.length > 0 || value.step === limit,
+          60000,
+          1000
+        );
+        expect(done).toEqual({ failed: [], step: limit });
+      } finally {
+        await handle.terminate('test done');
+      }
     });
   });
 

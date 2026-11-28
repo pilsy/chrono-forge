@@ -59,7 +59,8 @@ export {
   ShouldYieldOnRunawayChanges,
   ShouldKeepWakeUpDuringExecute,
   ShouldExecuteOncePerChange,
-  ShouldYieldOnSelfWakeUp
+  ShouldYieldOnSelfWakeUp,
+  ShouldYieldBaseLoopOnSelfWakeUp
 } from './ShouldLoopWithoutWaiting';
 export { ShouldReplay200Steps, ShouldReplay200Passes } from './ShouldReplay200Histories';
 export {
@@ -67,5 +68,7 @@ export {
   ShouldReceiveChildOwnWrite,
   ShouldNotExecuteDuringAction,
   ShouldRunDependentActions,
-  ShouldKeepConstructorDefaults
+  ShouldKeepConstructorDefaults,
+  ShouldIdleAfterMemoWrite,
+  ShouldStepThroughLargeState
 } from './ShouldFixReview2Findings';

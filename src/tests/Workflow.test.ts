@@ -462,6 +462,20 @@ describe('Workflow', () => {
       expect(await handle.query('passes')).toBe(2);
       await handle.terminate('test done');
     });
+
+    it('Should yield after maxImmediatePasses passes when execute() wakes the loop itself', async () => {
+      const handle = await execute(workflows.ShouldYieldBaseLoopOnSelfWakeUp);
+      const deadline = Date.now() + 15000;
+      while ((await handle.query('passes')) < 25 && Date.now() < deadline) {
+        await sleep(200);
+      }
+
+      // 25 passes, 24 of them woken by execute() itself: a short timer after passes 10 and 20.
+      expect(await handle.query('passes')).toBe(25);
+      const { events } = await handle.fetchHistory();
+      expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(2);
+      await handle.terminate('test done');
+    });
   });
 
   describe('Signal Handling', () => {

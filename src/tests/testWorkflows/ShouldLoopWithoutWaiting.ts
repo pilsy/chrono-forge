@@ -86,3 +86,23 @@ export class ShouldYieldOnSelfWakeUp extends StatefulWorkflow {
     }
   }
 }
+
+/** 2.0.1: the base Workflow loop has the same immediate-pass guard: an execute() that wakes it itself still yields. */
+@Temporal()
+export class ShouldYieldBaseLoopOnSelfWakeUp extends Workflow {
+  @Property({ set: false })
+  protected passes = 0;
+
+  constructor(args: unknown, options: unknown) {
+    super(args, options);
+    this.isContinueable = true;
+  }
+
+  async execute() {
+    this.passes++;
+    if (this.passes < 25) {
+      this.pendingIteration = true;
+    }
+    return this.passes;
+  }
+}

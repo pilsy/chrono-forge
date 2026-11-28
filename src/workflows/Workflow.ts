@@ -314,6 +314,24 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
   protected iteration = 0;
 
   /**
+   * 2.0.1: passes in a row the loop started at once, without waiting: a wake-up was left set after execute() (or, in a
+   * StatefulWorkflow, changes were left pending).
+   */
+  protected immediatePasses = 0;
+
+  /**
+   * 2.0.1: after this many immediate passes in a row, the loop yields with a short timer (`immediatePassYield`). Until
+   * it yields, every pass runs in the same workflow task, and a workflow task must finish within Temporal's deadlock
+   * timeout (5 s by default), so keep `maxImmediatePasses` × the cost of one pass well below that: lower it for a large
+   * state (a StatefulWorkflow re-diffs its whole state every pass). Workflow code can't measure time deterministically,
+   * so the bound is a count. A run recorded on 2.0.0 keeps 2.0.0's behaviour instead.
+   */
+  protected maxImmediatePasses = 10;
+
+  /** 2.0.1: the timer the loop yields with after `maxImmediatePasses` immediate passes (2.0.0 slept 2.5 s each time). */
+  protected immediatePassYield: Duration = 10;
+
+  /**
    * Boolean flag indicating pending iteration.
    * Setting this to true will result in a full execute() loop being run.
    * This is useful if you have made changes and want the state or memo to update, or similar.
@@ -703,6 +721,22 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           // 2.0.0 (a run recorded before 2.0.1): clear the wake-up after execute() too.
           this.pendingIteration = false;
         }
+
+        if (this.forge201) {
+          // 2.0.1: a wake-up left set after execute() (by execute() itself, or by a signal while it ran) runs the next
+          // pass at once. It counts toward the same guard as in StatefulWorkflow: after `maxImmediatePasses` passes in a
+          // row, a short timer (`immediatePassYield`), so an execute() that sets it on every pass doesn't run up to
+          // `maxIterations` passes in one workflow task, into Temporal's deadlock detector.
+          if (this.pendingIteration) {
+            if (++this.immediatePasses >= this.maxImmediatePasses) {
+              this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
+              this.immediatePasses = 0;
+              await workflow.sleep(this.immediatePassYield);
+            }
+          } else {
+            this.immediatePasses = 0;
+          }
+        }
       }
 
       return this.result;
@@ -1031,13 +1065,25 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
       }
 
       if (s) {
-        const setter = (value: any) => ((this as any)[propertyKey] = value);
+        const setter = (value: any): any => {
+          this.setPropertyFromSignal(propertyKey, value);
+          return value;
+        };
         this.signalHandlers[signalName] = setter.bind(this);
         // @ts-ignore
         workflow.setHandler(workflow.defineSignal(typeof s === 'string' ? s : signalName), setter);
       }
     });
     this._propertiesBound = true;
+  }
+
+  /**
+   * Set a property from its signal (`@Property({ set: true })`). Subclasses can extend it, e.g. to wake the loop.
+   * @param propertyKey - The property to set
+   * @param value - The value the signal carried
+   */
+  protected setPropertyFromSignal(propertyKey: string, value: unknown): void {
+    (this as any)[propertyKey] = value;
   }
 
   /**

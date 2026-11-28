@@ -483,18 +483,6 @@ export abstract class StatefulWorkflow<
   protected iteration = 0;
 
   /**
-   * 2.0.1: passes in a row that ended with changes still pending or a wake-up set, each followed at once by another
-   * pass.
-   */
-  protected immediatePasses = 0;
-
-  /**
-   * 2.0.1: after this many immediate passes in a row the loop sleeps once (2.5 s), so an execute() that leaves changes
-   * on every pass yields instead of running the workflow task into Temporal's deadlock detector.
-   */
-  protected maxImmediatePasses = 100;
-
-  /**
    * Internal reference to the Schema instance for this workflow.
    */
   protected schema: Schema;
@@ -1155,16 +1143,16 @@ export abstract class StatefulWorkflow<
 
         // 2.0.1: changes that execute() left pending are applied by another pass at once. 2.0 slept 2.5 s first, which
         // cost a state machine that writes one step per pass about 8 s per task. An execute() that leaves changes on
-        // every pass still yields: after `maxImmediatePasses` passes in a row, one 2.5 s sleep, as before.
+        // every pass still yields: after `maxImmediatePasses` passes in a row, a short timer (`immediatePassYield`).
         // A run recorded on 2.0.0 still sleeps 2.5 s after every such pass.
         if (!this.isInTerminalState() && this.pendingChanges.length) {
           if (!this.forge201) {
             this.log.warn(`Pending changes after processing: ${this.pendingChanges.length}`);
             await workflow.sleep(2500);
           } else if (++this.immediatePasses >= this.maxImmediatePasses) {
-            this.log.warn(`Pending changes after ${this.immediatePasses} passes: ${this.pendingChanges.length}`);
+            this.log.debug(`Pending changes after ${this.immediatePasses} passes: ${this.pendingChanges.length}`);
             this.immediatePasses = 0;
-            await workflow.sleep(2500);
+            await workflow.sleep(this.immediatePassYield);
           }
           continue;
         }
@@ -1175,9 +1163,9 @@ export abstract class StatefulWorkflow<
           // pass still yields after `maxImmediatePasses` passes in a row, instead of looping up to `maxIterations` in
           // one workflow task into Temporal's deadlock detector.
           if (++this.immediatePasses >= this.maxImmediatePasses) {
-            this.log.warn(`Woken again after ${this.immediatePasses} passes in a row`);
+            this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
             this.immediatePasses = 0;
-            await workflow.sleep(2500);
+            await workflow.sleep(this.immediatePassYield);
           }
         } else {
           this.immediatePasses = 0;
@@ -2919,6 +2907,17 @@ export abstract class StatefulWorkflow<
    * - Supports both direct property access and path-based access
    * - Designed to work with the Property decorator from the decorators module
    */
+  /** 2.0.1: the memo-backed @Property()s (`memo` set), whose signal wakes the loop. */
+  private readonly memoPropertyKeys = new Set<string>();
+
+  /** 2.0.1: a memo-backed property set by its signal wakes the loop, as 2.0.0's memo setter did for every write. */
+  protected setPropertyFromSignal(propertyKey: string, value: unknown): void {
+    super.setPropertyFromSignal(propertyKey, value);
+    if (this.forge201 && this.memoPropertyKeys.has(propertyKey)) {
+      this.pendingIteration = true;
+    }
+  }
+
   protected async bindProperties() {
     await super.bindProperties();
 
@@ -2939,6 +2938,10 @@ export abstract class StatefulWorkflow<
         this._memoProperties[resolveMemoKey()] = Reflect.get(this, propertyKey);
       }
 
+      if (useMemoPath || memoKeyString) {
+        this.memoPropertyKeys.add(propertyKey);
+      }
+
       if (isStringPath || memoKeyString) {
         Object.defineProperty(this, propertyKey, {
           get: () => {
@@ -2952,7 +2955,12 @@ export abstract class StatefulWorkflow<
           set: (value) => {
             if (useMemoPath || memoKeyString) {
               dottie.set(this._memoProperties, resolveMemoKey(), value);
-              this.pendingIteration = true;
+              // 2.0.1: a write no longer wakes the loop (the loop saves the memo after every pass). Since the loop keeps
+              // a wake-up set during execute(), an execute() that wrote a memo property ran again at once, on every
+              // pass. The property's signal still wakes it (setPropertyFromSignal).
+              if (!this.forge201) {
+                this.pendingIteration = true;
+              }
             }
             if (isStringPath) {
               dottie.set(this.data || (this.data = {}), path, value);

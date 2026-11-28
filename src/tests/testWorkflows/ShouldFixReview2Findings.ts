@@ -99,3 +99,39 @@ export class ShouldKeepConstructorDefaults extends StatefulWorkflow {
     this.params.data = { ...data, name: data?.name ?? 'Default name' };
   }
 }
+
+/** execute() writes a memo-backed property on every pass: the loop must idle until something wakes it. */
+@Temporal({ schemaName: 'User' })
+export class ShouldIdleAfterMemoWrite extends StatefulWorkflow {
+  protected maxIterations: number = 50;
+
+  @Property({ memo: 'passes', set: false })
+  protected passes: number = 0;
+
+  @Property({ memo: 'note', set: true })
+  protected note: string = '';
+
+  async execute() {
+    this.passes = (this.passes ?? 0) + 1;
+  }
+
+  protected async onContinue(): Promise<Record<string, unknown>> {
+    return { id: this.id, entityName: this.entityName, state: this.state };
+  }
+}
+
+/** A state machine over a large state: each pass re-diffs the whole state, so a workflow task must run only a few. */
+@Temporal({ schemaName: 'User', children: { autoStart: false } })
+export class ShouldStepThroughLargeState extends StatefulWorkflow {
+  protected maxIterations: number = 100000;
+
+  @Property({ path: 'step', set: false })
+  protected step!: number;
+
+  async execute() {
+    const user = this.data as Record<string, any> | undefined;
+    if (user && (user.step ?? 0) < (user.limit ?? 0)) {
+      user.step = (user.step ?? 0) + 1;
+    }
+  }
+}
