@@ -74,3 +74,4 @@ export {
   ShouldManageStrictChildrenAfterContinueAsNew,
   ShouldReloadForTokenChangedDuringExecute
 } from './ShouldFixReview2Findings';
+export { ShouldNotBlockBehindWaitingAction } from './ShouldFixReview3Findings';

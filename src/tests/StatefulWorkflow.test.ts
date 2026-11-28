@@ -1816,4 +1816,45 @@ describe('StatefulWorkflow', () => {
       expect(['CANCELLED', 'TERMINATED']).toContain(status.name);
     });
   });
+
+  describe('2.0.1 third review', () => {
+    const timeout = (ms: number) => new Promise((resolve) => setTimeout(() => resolve(`timed out after ${ms} ms`), ms));
+
+    it('Should return an action while another action waits for a signal', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldNotBlockBehindWaitingAction, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, name: 'Start' } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('state'),
+          (state) => !!state?.User?.[userId]
+        );
+        // submit() writes state, then waits for a signal that comes only after ping() returns.
+        const submitted = handle.executeUpdate('submit', { args: [{}] });
+        submitted.catch(() => undefined);
+        expect(
+          await waitFor(
+            () => handle.query('submitting'),
+            (value) => value === true
+          )
+        ).toBe(true);
+
+        expect(await Promise.race([handle.executeUpdate('ping', { args: [{}] }), timeout(8000)])).toEqual({
+          pong: true
+        });
+        await handle.signal('approveSignal');
+        expect(await Promise.race([submitted, timeout(8000)])).toEqual({ submitted: true });
+        const state = await waitFor(
+          () => handle.query('state'),
+          (value) => value.User[userId].status === 'submitted'
+        );
+        expect(state.User[userId].status).toBe('submitted');
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
+  });
 });
