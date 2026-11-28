@@ -30,8 +30,10 @@
     queued, including writes that `execute()` or another running action made before an `await`. Those writes, with
     their events, child updates and subscriber signals, can now take effect mid-flight; in 2.0.0 they waited for the
     loop.
-  - An `@Action` applies queued changes before it runs and doesn't wait for other actions; `execute()` doesn't run while
-    any action runs.
+  - An `@Action` applies queued changes before it runs and doesn't wait for other actions. `execute()` doesn't start
+    while any action runs; an action that arrives while `execute()` runs still overlaps it, as in 2.0.0. An action that
+    ends while other actions still run applies its changes and returns at once; the loop runs `execute()` when the
+    last one ends.
   - `children.strict` uses `ALLOW_DUPLICATE_FAILED_ONLY` and attaches to children that are already running.
 
 ### Added
@@ -63,7 +65,9 @@
   everything queued up to and including its own changes before it returns.
 - `StatefulWorkflow`: an `@Action` sets its guard first, then applies queued changes (so it sees the start data in an
   update-with-start) without waiting for other running actions. The guard counts running actions. The loop waits for
-  no running action and no state processing in one condition before it processes state and runs `execute()`.
+  no running action and no state processing in one condition before it processes state, and again after processing
+  until no action runs, before it starts `execute()`. An action that ends while other actions still run applies its
+  changes and returns instead of waiting for the loop (which waits for them).
 - `StatefulWorkflow`: the start `state` and `data` are still queued in `onSetup`, after subclass constructors and before
   any signal or update handler is bound. A signal or update that arrives with the start now applies on top of the start
   data (dispatch order, above) instead of having the start data merged over it. Managed paths are configured on first

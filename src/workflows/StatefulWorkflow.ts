@@ -1460,14 +1460,19 @@ export abstract class StatefulWorkflow<
 
     if (this.forge201) {
       // 2.0.1: wait for running actions and for processing in one condition, and check again after waking. Two waits
-      // in a row let an action start between them, and state was processed and execute() run while it ran.
-      while (this.actionRunning || this.stateManager.processing) {
-        this.log.trace(`Waiting for running actions and state processing to finish...`);
-        await workflow.condition(() => !this.actionRunning && !this.stateManager.processing);
-      }
-      if (this.pendingChanges.length) {
-        await this.stateManager.processChanges();
-      }
+      // in a row let an action start between them, and state was processed and execute() run while it ran. An action
+      // that arrives while the changes below are applied waits for them, then starts in the same activation as the
+      // execute() after this returns; so wait again until no action runs after processing too. execute() therefore
+      // never starts while an action runs; an action that arrives during execute() still overlaps it, as in 2.0.0.
+      do {
+        while (this.actionRunning || this.stateManager.processing) {
+          this.log.trace(`Waiting for running actions and state processing to finish...`);
+          await workflow.condition(() => !this.actionRunning && !this.stateManager.processing);
+        }
+        if (this.pendingChanges.length) {
+          await this.stateManager.processChanges();
+        }
+      } while (this.actionRunning || this.stateManager.processing);
       return;
     }
 
@@ -3127,9 +3132,10 @@ export abstract class StatefulWorkflow<
     let result: any;
     let error: any;
 
-    // 2.0.1: the guard is set before anything else, so the loop never processes state or runs execute() while an
-    // action runs (it was set after the pre-processing below, and the loop could slip in between). It counts running
-    // actions, so the first of two to finish no longer clears it while the other still runs.
+    // 2.0.1: the guard is set before anything else, so the loop doesn't start processing state or start execute()
+    // while an action runs (it was set after the pre-processing below, and the loop could slip in between). An action
+    // that arrives while execute() already runs still overlaps it, as in 2.0.0. The guard counts running actions, so
+    // the first of two to finish no longer clears it while the other still runs.
     if (this.forge201) {
       this.actionsRunning++;
     }

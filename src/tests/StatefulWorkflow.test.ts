@@ -1856,5 +1856,35 @@ describe('StatefulWorkflow', () => {
         await handle.terminate('test done');
       }
     });
+
+    it('Should not start execute() while an action that arrived during state processing runs', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldNotStartExecuteDuringAction, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('state'),
+          (state) => !!state?.User?.[userId]
+        );
+        // The 'updated' listener sleeps 3 s inside state processing; the action arrives during it.
+        await handle.signal('update', { data: { id: userId, slow: true }, entityName: 'User', sync: false });
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        expect(await Promise.race([handle.executeUpdate('act', { args: [{}] }), timeout(15000)])).toEqual({
+          done: true
+        });
+        const seen = await waitFor(
+          () => handle.query('seen'),
+          (value: any[]) => value.some((pass) => pass.phase === 'end'),
+          10000
+        );
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen.filter((pass) => pass.inAction || pass.actionRunning)).toEqual([]);
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
   });
 });

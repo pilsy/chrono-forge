@@ -1,6 +1,6 @@
 import * as workflow from '@temporalio/workflow';
 import { Temporal } from '../../workflows';
-import { Action, Property, Signal } from '../../decorators';
+import { Action, On, Property, Signal } from '../../decorators';
 import { StatefulWorkflow } from '../../workflows/StatefulWorkflow';
 
 /**
@@ -32,5 +32,42 @@ export class ShouldNotBlockBehindWaitingAction extends StatefulWorkflow {
   @Action<Record<string, any>, { pong: boolean }>()
   protected async ping(): Promise<{ pong: boolean }> {
     return { pong: true };
+  }
+}
+
+/** An action arrives while the loop is processing a change (a slow 'updated' listener): execute() must not start
+ * while it runs. */
+@Temporal({ schemaName: 'User' })
+export class ShouldNotStartExecuteDuringAction extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+  protected inAction = false;
+  protected slept = false;
+
+  @Property({ set: false })
+  protected seen: Array<{ phase: string; inAction: boolean; actionRunning?: boolean }> = [];
+
+  @On('updated')
+  protected async slowListener(): Promise<void> {
+    const user = (this.state as Record<string, any>)?.User?.[this.id];
+    if (user?.slow && !this.slept) {
+      this.slept = true;
+      await workflow.sleep('3 seconds');
+    }
+  }
+
+  @Action<Record<string, any>, { done: boolean }>()
+  protected async act(): Promise<{ done: boolean }> {
+    this.inAction = true;
+    await workflow.sleep('2 seconds');
+    this.inAction = false;
+    return { done: true };
+  }
+
+  async execute() {
+    const user = (this.state as Record<string, any>)?.User?.[this.id];
+    if (!user?.slow) return;
+    this.seen.push({ phase: 'start', inAction: this.inAction, actionRunning: this.actionRunning });
+    await workflow.sleep('1 second');
+    this.seen.push({ phase: 'end', inAction: this.inAction });
   }
 }
