@@ -8,6 +8,13 @@
   Temporal's `patched('chrono-forge-2.0.1')` (exported as `PATCH_2_0_1`). A run started on 2.0.0 replays and continues
   with 2.0.0's behaviour; its next continue-as-new, and every new run, gets 2.0.1's. Without the gate, a StatefulWorkflow
   whose `execute()` writes state failed replay with `TMPRL1100` and got stuck.
+- **Never deploy or publish `main` between 54c289c and this release.** Those commits changed commands without the
+  gate, so their runs carry no patch marker. 2.0.1 replays such runs the 2.0.0 way, and many fail with `TMPRL1100` and
+  stay stuck. Terminate them, or reset them to their first workflow task, before running 2.0.1 workers.
+- **Upgrade every worker on the task queue, and don't roll back.** Every run started on 2.0.1 records the
+  `chrono-forge-2.0.1` patch marker, which a 2.0.0 worker can't replay. Once 2.0.1 has started runs, rolling back to
+  2.0.0 leaves them stuck until you roll forward again. While old and new workers share a task queue, expect some
+  workflow tasks to fail and be retried until only 2.0.1 workers remain.
 - **Behaviour you may notice in new runs:**
   - The loop runs another pass at once when `execute()` leaves changes pending or a wake-up set
     (`pendingIteration`, `pendingUpdate`), instead of sleeping 2.5 s or dropping the wake-up. After
@@ -19,6 +26,10 @@
   - Writing a memo-backed `@Property` no longer wakes the loop; setting it by its signal still does.
   - Queued state changes apply in dispatch order, in per-origin batches: each batch emits its own events and
     propagates on its own.
+  - A sync dispatch (an `update` or `delete` signal, `setState`) and an `@Action`'s pre-processing apply everything
+    queued, including writes that `execute()` or another running action made before an `await`. Those writes, with
+    their events, child updates and subscriber signals, can now take effect mid-flight; in 2.0.0 they waited for the
+    loop.
   - An `@Action` applies queued changes before it runs and doesn't wait for other actions; `execute()` doesn't run while
     any action runs.
   - `children.strict` uses `ALLOW_DUPLICATE_FAILED_ONLY` and attaches to children that are already running.
