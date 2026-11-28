@@ -72,7 +72,10 @@ export {
   ShouldReplay200Uws,
   ShouldReplay200Token,
   ShouldReplay200Race,
-  ShouldReplay200Block
+  ShouldReplay200Block,
+  ShouldReplay200BaseTimer,
+  ShouldReplay200StatefulTimer,
+  ShouldReplay200TokenLoad
 } from './ShouldReplay200Histories';
 export {
   ShouldReportOwnWriteChild,

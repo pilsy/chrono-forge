@@ -1187,15 +1187,19 @@ describe('StatefulWorkflow', () => {
 
   describe('2.0.1 replay of 2.0.0 histories', () => {
     // Histories recorded on 2.0.0 (57ff7e1) with src/tests/testWorkflows/ShouldReplay200Histories.ts. 2.0.1 changes the
-    // commands these runs issue, so it must replay them with 2.0.0's behaviour (Temporal patched(PATCH_2_0_1)). Each
-    // pins at least one gate: removing it, or taking the 2.0.1 path for it, fails at least one replay here.
-    //   Steps: the 2.5 s sleep after a pass that leaves changes (also Parent, ParentChild, UwsChild).
-    //   ParentSignalWithStart: dispatch order and managed paths on first need (2.0.0 drops the signal's listing).
-    //   Memo: memo writes from execute(), a custom signal and the property's own signal. (The memo setter's gate is no
-    //   longer caught: 2.0.0 drops a wake-up set during execute(), the only place the two paths differ.)
-    //   Parent, Race, Uws: an action applies queued changes first.
-    //   Race: the wake-up consumed after the wait.
-    //   Passes, Base, Token, Block: the wake-up and update timing of StatefulWorkflow and the base Workflow loop.
+    // commands these runs issue, so it must replay them with 2.0.0's behaviour (Temporal patched(PATCH_2_0_1)). Forcing
+    // one of these gates to the 2.0.1 path fails at least the replays named (checked by mutation, review 4):
+    //   the 2.5 s sleep after a pass that leaves changes: Steps, ParentChild, UwsChild;
+    //   dispatch order; managed paths on first need: ParentSignalWithStart (2.0.0 drops the signal's listing);
+    //   an action applies queued changes first: Parent, Race, Uws;
+    //   the wake-up consumed after the wait, not before: Race, StatefulTimer, TokenLoad;
+    //   the StatefulWorkflow wake-up gates together (after the wait, after processState, the immediate pass): StatefulTimer,
+    //   TokenLoad;
+    //   pendingUpdate and the data reload after an apiToken change: TokenLoad;
+    //   the base Workflow loop's wake-up gates: BaseTimer.
+    // Not caught, because on their own they change no 2.0.0 command: the memo setter's gate (2.0.0 drops a wake-up set
+    // during execute(), the only place the two paths differ), processState's single wait and the clear after
+    // processState. Passes, Memo, Base, Token and Block still guard against other replay regressions.
     const loadHistory = (file: string) =>
       historyFromJSON(JSON.parse(fs.readFileSync(path.resolve(__dirname, `fixtures/histories/${file}.json`), 'utf8')));
     const replay = async (files: string[]) => {
@@ -1233,7 +1237,10 @@ describe('StatefulWorkflow', () => {
       'UwsChild',
       'Token',
       'Race',
-      'Block'
+      'Block',
+      'BaseTimer',
+      'StatefulTimer',
+      'TokenLoad'
     ].map((name) => `2.0.0-ShouldReplay200${name}`);
 
     it('Should replay 2.0.0 histories without a nondeterminism error', async () => {

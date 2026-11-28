@@ -240,3 +240,104 @@ export class ShouldReplay200Block extends StatefulWorkflow {
     return { pong: true };
   }
 }
+
+/*
+ * Review 4: workflows whose execute() or loadData() issue commands, so the wake-up and update gates change a 2.0.0 run's
+ * commands mid-history, not only at its end.
+ */
+
+/** The base Workflow loop: execute() issues a timer and wakes itself once; a later signal makes it upsert the memo. */
+@Temporal()
+export class ShouldReplay200BaseTimer extends Workflow {
+  @Property({ set: false })
+  protected passes = 0;
+
+  protected finish = false;
+
+  constructor(args: any, options: any) {
+    super(args, options);
+    this.isContinueable = true;
+  }
+
+  @Signal()
+  protected fin() {
+    this.finish = true;
+    this.pendingIteration = true;
+  }
+
+  async execute() {
+    this.passes++;
+    if (this.finish) {
+      workflow.upsertMemo({ fin: this.passes });
+      return this.passes;
+    }
+    await workflow.sleep(10);
+    if (this.passes < 2) this.pendingIteration = true;
+    return this.passes;
+  }
+}
+
+/** The same for StatefulWorkflow. */
+@Temporal({ schemaName: 'User' })
+export class ShouldReplay200StatefulTimer extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+
+  @Property({ set: false })
+  protected passes = 0;
+
+  protected finish = false;
+
+  @Signal()
+  protected fin() {
+    this.finish = true;
+    this.pendingIteration = true;
+  }
+
+  async execute() {
+    this.passes++;
+    if (this.finish) {
+      workflow.upsertMemo({ fin: this.passes });
+      return;
+    }
+    await workflow.sleep(10);
+    if (this.passes < 2) this.pendingIteration = true;
+  }
+}
+
+/** loadData() issues a timer; the apiToken changes while execute() waits; a later signal upserts the memo. */
+@Temporal({ schemaName: 'User' })
+export class ShouldReplay200TokenLoad extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+
+  @Property({ set: false })
+  protected loads = 0;
+
+  @Property({ set: false })
+  protected phase = 'starting';
+
+  protected finish = false;
+
+  @Signal()
+  protected fin() {
+    this.finish = true;
+    this.pendingIteration = true;
+  }
+
+  protected async loadData() {
+    this.loads++;
+    await workflow.sleep(10);
+    return {};
+  }
+
+  async execute() {
+    if (this.finish) {
+      workflow.upsertMemo({ fin: this.loads });
+      return;
+    }
+    if (this.phase === 'starting') {
+      this.phase = 'waiting';
+      await workflow.condition(() => this.apiToken === 'new', '10 seconds');
+      this.phase = 'done';
+    }
+  }
+}
