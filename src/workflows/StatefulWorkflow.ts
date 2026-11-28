@@ -419,6 +419,9 @@ export abstract class StatefulWorkflow<
    */
   protected actionRunning: boolean = false;
 
+  /** 2.0.1: how many @Action()s are running; `actionRunning` is true while it is above 0. */
+  protected actionsRunning = 0;
+
   /** StatefulWorkflow keeps its 1.x default: an action Update still running when the workflow ends is abandoned silently. */
   protected actionUnfinishedPolicy: HandlerUnfinishedPolicy = HandlerUnfinishedPolicy.ABANDON;
 
@@ -1034,25 +1037,6 @@ export abstract class StatefulWorkflow<
 
     this.apiUrl = this.params?.apiUrl ?? options?.apiUrl;
     this.apiToken = this.params?.apiToken;
-
-    // 2.0.1: queue the start state and data here, before any signal or update handler is bound. They used to be
-    // queued in onSetup, after handlers that arrived with the start (signal-with-start, update-with-start) had already
-    // changed state, so the start data was merged over them (an empty list in it wiped what a signal had added).
-    // Queued, not applied: the first pass still emits `created` and starts managed children.
-    // A run recorded on 2.0.0 (`forge201` false) still queues them in onSetup, as 2.0.0 did.
-    if (this.forge201) {
-      if (this.params?.state && !isEmpty(this.params?.state)) {
-        void this.stateManager.dispatch(setState(this.params.state), false, workflow.workflowInfo().workflowId);
-      }
-
-      if (this.params?.data && !isEmpty(this.params?.data)) {
-        void this.stateManager.dispatch(
-          updateEntity(this.params.data, this.entityName),
-          false,
-          workflow.workflowInfo().workflowId
-        );
-      }
-    }
   }
 
   @On('setup')
@@ -1063,18 +1047,21 @@ export abstract class StatefulWorkflow<
       }
     }
 
-    if (!this.forge201) {
-      if (this.params?.state && !isEmpty(this.params?.state)) {
-        await this.stateManager.dispatch(setState(this.params.state), false, workflow.workflowInfo().workflowId);
-      }
+    // The start state and data are queued here, after subclass constructors (which may adjust `this.params`) and before
+    // any signal or update handler is bound (handlers are bound on `init`, which follows `setup`). Queued, not applied:
+    // the first pass emits `created` and starts managed children. A signal or update that arrives with the start
+    // (signal-with-start, update-with-start) is dispatched behind them, so it applies on top of the start data
+    // (2.0.1: `StateManager.dispatch` keeps dispatch order; 2.0.0 applied a sync dispatch ahead of the queue).
+    if (this.params?.state && !isEmpty(this.params?.state)) {
+      await this.stateManager.dispatch(setState(this.params.state), false, workflow.workflowInfo().workflowId);
+    }
 
-      if (this.params?.data && !isEmpty(this.params?.data)) {
-        await this.stateManager.dispatch(
-          updateEntity(this.params.data, this.entityName),
-          false,
-          workflow.workflowInfo().workflowId
-        );
-      }
+    if (this.params?.data && !isEmpty(this.params?.data)) {
+      await this.stateManager.dispatch(
+        updateEntity(this.params.data, this.entityName),
+        false,
+        workflow.workflowInfo().workflowId
+      );
     }
   }
 
@@ -1475,6 +1462,19 @@ export abstract class StatefulWorkflow<
    */
   protected async processState(): Promise<void> {
     this.log.debug(`processState`);
+
+    if (this.forge201) {
+      // 2.0.1: wait for running actions and for processing in one condition, and check again after waking. Two waits
+      // in a row let an action start between them, and state was processed and execute() run while it ran.
+      while (this.actionRunning || this.stateManager.processing) {
+        this.log.trace(`Waiting for running actions and state processing to finish...`);
+        await workflow.condition(() => !this.actionRunning && !this.stateManager.processing);
+      }
+      if (this.pendingChanges.length) {
+        await this.stateManager.processChanges();
+      }
+      return;
+    }
 
     if (this.actionRunning) {
       this.log.trace(`Action is running, waiting for all changes to be made before processing...`);
@@ -3067,22 +3067,38 @@ export abstract class StatefulWorkflow<
    * - Sets pendingUpdate to true to ensure state is processed after action execution
    */
   protected async runAction(methodName: string, ...args: any[]): Promise<any> {
-    // 2.0.1: apply queued changes first, so an action sees the latest state: in an update-with-start, the start data
-    // is still queued when the action runs, and `this.data` was undefined.
-    if (this.forge201 && this.pendingChanges.length) {
-      await this.processState();
-    }
-    this.actionRunning = true;
     let result: any;
     let error: any;
 
+    // 2.0.1: the guard is set before anything else, so the loop never processes state or runs execute() while an
+    // action runs (it was set after the pre-processing below, and the loop could slip in between). It counts running
+    // actions, so the first of two to finish no longer clears it while the other still runs.
+    if (this.forge201) {
+      this.actionsRunning++;
+    }
+    this.actionRunning = true;
+
     try {
+      if (this.forge201 && (this.pendingChanges.length || this.stateManager.processing)) {
+        // 2.0.1: apply queued changes first, so an action sees the latest state: in an update-with-start, the start
+        // data is still queued when the action runs, and `this.data` was undefined. Applied directly, without waiting
+        // for other running actions: an action that waited for another one that waited for it deadlocked both.
+        await workflow.condition(() => !this.stateManager.processing);
+        if (this.pendingChanges.length) {
+          await this.stateManager.processChanges();
+        }
+      }
       result = await (this as any)[methodName].apply(this, args);
     } catch (err: any) {
       error = err;
       this.log.error(error);
     } finally {
-      this.actionRunning = false;
+      if (this.forge201) {
+        this.actionsRunning--;
+        this.actionRunning = this.actionsRunning > 0;
+      } else {
+        this.actionRunning = false;
+      }
       this.pendingIteration = true;
     }
 
@@ -3114,6 +3130,7 @@ export abstract class StatefulWorkflow<
   protected cleanup(): void {
     try {
       this.actionRunning = false;
+      this.actionsRunning = 0;
       this.pendingIteration = false;
       this.pendingUpdate = false;
       this.iteration = 0;

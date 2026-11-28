@@ -18,6 +18,29 @@ import path from 'path';
 import { PATCH_2_0_1 } from '../workflows';
 
 describe('StatefulWorkflow', () => {
+  /**
+   * Poll `read` until `done` holds or `timeout` ms pass, then return the last value read, so the assertion after it
+   * shows what was seen. A read that throws (e.g. a query before the workflow exists) is retried until the deadline.
+   */
+  const waitFor = async <T>(
+    read: () => Promise<T>,
+    done: (value: T) => boolean,
+    timeout = 15000,
+    interval = 200
+  ): Promise<T> => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      try {
+        const value = await read();
+        if (done(value) || Date.now() > deadline) return value;
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, interval));
+    }
+  };
+  const statusOf = async (handle) => (await handle.describe()).status.name;
+
   let execute: (
     workflowName: string,
     params: StatefulWorkflowParams,
@@ -1140,6 +1163,114 @@ describe('StatefulWorkflow', () => {
         .map((payload) => Buffer.from(payload.data ?? []).toString('utf8'))
         .join(' ');
       expect(details).toContain(PATCH_2_0_1);
+      await handle.terminate('test done');
+    });
+  });
+
+  describe('2.0.1 second review', () => {
+    it("Should propagate a child's own write to its parent when the parent's update arrives meanwhile", async () => {
+      const userId = uuid4();
+      const listingId = uuid4();
+      const client = getClient();
+      const handle = await client.workflow.start(workflows.ShouldReceiveChildOwnWrite, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, listings: [{ id: listingId, name: 'First' }] } }]
+      });
+      const child = client.workflow.getHandle(`Listing-${listingId}`);
+      // The child has written `status` (queued) and is waiting in execute().
+      expect(
+        await waitFor(
+          () => child.query('phase'),
+          (phase) => phase === 'waiting'
+        )
+      ).toBe('waiting');
+
+      await handle.signal('update', {
+        data: { id: userId, listings: [{ id: listingId, name: 'Renamed' }] },
+        entityName: 'User'
+      });
+
+      const listing = await waitFor(
+        async () => (await handle.query('state')).Listing?.[listingId],
+        (value) => value?.name === 'Renamed' && value?.status === 'working'
+      );
+      expect(listing).toMatchObject({ name: 'Renamed', status: 'working' });
+      expect((await child.query('state')).Listing[listingId]).toMatchObject({ name: 'Renamed', status: 'working' });
+      await handle.terminate('test done'); // also ends the child (parent close policy)
+    });
+
+    it('Should not run execute() while an action sent with the start runs', async () => {
+      const userId = uuid4();
+      const listingId = uuid4();
+      const client = getClient();
+      const startWorkflowOperation = new WithStartWorkflowOperation(workflows.ShouldNotExecuteDuringAction, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        workflowIdConflictPolicy: 'FAIL',
+        args: [{ id: userId, entityName: 'User', data: { id: userId, listings: [{ id: listingId, name: 'L' }] } }]
+      });
+      const result = await client.workflow.executeUpdateWithStart('slowAction', { args: [{}], startWorkflowOperation });
+      expect(result).toEqual({ done: true });
+      const handle = await startWorkflowOperation.workflowHandle();
+
+      const seen = await waitFor(
+        () => handle.query('seen'),
+        (value) => value.length > 0
+      );
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.filter((pass) => pass.inAction)).toEqual([]);
+      await handle.terminate('test done');
+    });
+
+    it('Should run an action while another action waits for it', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldRunDependentActions, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, name: 'Start' } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('state'),
+          (state) => !!state?.User?.[userId]
+        );
+        const submitted = handle.executeUpdate('submit', { args: [{}] });
+        submitted.catch(() => undefined);
+        expect(
+          await waitFor(
+            () => handle.query('submitting'),
+            (value) => value === true
+          )
+        ).toBe(true);
+
+        const timeout = (ms) => new Promise((resolve) => setTimeout(() => resolve('timed out'), ms));
+        expect(await Promise.race([handle.executeUpdate('approve', { args: [{}] }), timeout(10000)])).toEqual({
+          approved: true
+        });
+        expect(await Promise.race([submitted, timeout(5000)])).toEqual({ submitted: true });
+        const state = await waitFor(
+          () => handle.query('state'),
+          (value) => value.User[userId].status === 'submitted'
+        );
+        expect(state.User[userId].status).toBe('submitted');
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
+    it('Should apply the start data as a subclass constructor left it', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldKeepConstructorDefaults, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      const user = await waitFor(
+        async () => (await handle.query('state')).User?.[userId],
+        (value) => value?.name === 'Default name',
+        5000
+      );
+      expect(user).toEqual({ id: userId, name: 'Default name' });
       await handle.terminate('test done');
     });
   });

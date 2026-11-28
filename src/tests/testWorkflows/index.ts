@@ -62,3 +62,10 @@ export {
   ShouldYieldOnSelfWakeUp
 } from './ShouldLoopWithoutWaiting';
 export { ShouldReplay200Steps, ShouldReplay200Passes } from './ShouldReplay200Histories';
+export {
+  ShouldReportOwnWriteChild,
+  ShouldReceiveChildOwnWrite,
+  ShouldNotExecuteDuringAction,
+  ShouldRunDependentActions,
+  ShouldKeepConstructorDefaults
+} from './ShouldFixReview2Findings';
