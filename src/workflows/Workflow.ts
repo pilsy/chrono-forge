@@ -680,8 +680,9 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
         if (this.forge201) {
           // 2.0.1: consume the wake-up after the wait, as StatefulWorkflow does. 2.0 cleared it before the wait and
           // again after execute(), so a wake-up set by a signal while execute() ran was dropped and the loop slept with
-          // work pending.
+          // work pending. The same for `pendingUpdate`, which was cleared after execute().
           this.pendingIteration = false;
+          this.pendingUpdate = false;
         }
 
         await this.waitWhilePaused();
@@ -713,7 +714,7 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           break;
         }
 
-        if (this.pendingUpdate) {
+        if (!this.forge201 && this.pendingUpdate) {
           this.pendingUpdate = false;
         }
 
@@ -727,7 +728,7 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           // pass at once. It counts toward the same guard as in StatefulWorkflow: after `maxImmediatePasses` passes in a
           // row, a short timer (`immediatePassYield`), so an execute() that sets it on every pass doesn't run up to
           // `maxIterations` passes in one workflow task, into Temporal's deadlock detector.
-          if (this.pendingIteration) {
+          if (this.pendingIteration || this.pendingUpdate) {
             if (++this.immediatePasses >= this.maxImmediatePasses) {
               this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
               this.immediatePasses = 0;

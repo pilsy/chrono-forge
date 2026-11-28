@@ -1,6 +1,6 @@
 import * as workflow from '@temporalio/workflow';
 import { Temporal } from '../../workflows';
-import { Action, Property } from '../../decorators';
+import { Action, Property, Signal } from '../../decorators';
 import { ManagedPaths, StatefulWorkflow } from '../../workflows/StatefulWorkflow';
 
 /**
@@ -132,6 +132,49 @@ export class ShouldStepThroughLargeState extends StatefulWorkflow {
     const user = this.data as Record<string, any> | undefined;
     if (user && (user.step ?? 0) < (user.limit ?? 0)) {
       user.step = (user.step ?? 0) + 1;
+    }
+  }
+}
+
+/** children.strict across continue-as-new: the new run attaches to the running children and keeps managing them. */
+@Temporal({ schemaName: 'User', children: { strict: true } })
+export class ShouldManageStrictChildrenAfterContinueAsNew extends StatefulWorkflow {
+  protected maxIterations: number = 100000;
+  protected managedPaths: ManagedPaths = {
+    listings: { autoStart: true, workflowType: 'ShouldExecuteStatefulChild', entityName: 'Listing' }
+  };
+
+  @Signal()
+  protected goCan(): void {
+    this.continueAsNew = true;
+  }
+}
+
+/** An apiToken rotated while execute() runs: the next pass loads the data again, with the new token. */
+@Temporal({ schemaName: 'User' })
+export class ShouldReloadForTokenChangedDuringExecute extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+
+  @Property({ set: false })
+  protected loads = 0;
+
+  @Property({ set: false })
+  protected loadedWith: string | undefined = undefined;
+
+  @Property({ set: false })
+  protected phase = 'starting';
+
+  protected async loadData() {
+    this.loads++;
+    this.loadedWith = this.apiToken;
+    return {};
+  }
+
+  async execute() {
+    if (this.phase === 'starting') {
+      this.phase = 'waiting';
+      await workflow.condition(() => this.apiToken === 'new', '20 seconds');
+      this.phase = 'done';
     }
   }
 }

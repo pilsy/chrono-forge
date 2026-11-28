@@ -1336,6 +1336,100 @@ describe('StatefulWorkflow', () => {
         await handle.terminate('test done');
       }
     });
+
+    it('children.strict: should keep managing its children after continue-as-new, and start one for a re-added entity', async () => {
+      const userId = uuid4();
+      const listingId = uuid4();
+      const client = getClient();
+      const started = await client.workflow.start(workflows.ShouldManageStrictChildrenAfterContinueAsNew, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId, listings: [{ id: listingId, name: 'First' }] } }]
+      });
+      const parent = client.workflow.getHandle(`User-${userId}`); // the latest run
+      const child = client.workflow.getHandle(`Listing-${listingId}`);
+      try {
+        expect(
+          await waitFor(
+            () => statusOf(child),
+            (status) => status === 'RUNNING'
+          )
+        ).toBe('RUNNING');
+        const childRunId = (await child.describe()).runId;
+
+        await parent.signal('goCan');
+        expect(
+          await waitFor(
+            async () => (await parent.describe()).runId,
+            (runId) => runId !== started.firstExecutionRunId
+          )
+        ).not.toBe(started.firstExecutionRunId);
+
+        // A rename reaches the child the previous run started.
+        await parent.signal('update', {
+          data: { id: userId, listings: [{ id: listingId, name: 'Renamed after continue-as-new' }] },
+          entityName: 'User'
+        });
+        const renamed = await waitFor(
+          async () => (await child.query('state')).Listing?.[listingId]?.name,
+          (name) => name === 'Renamed after continue-as-new'
+        );
+        expect(renamed).toBe('Renamed after continue-as-new');
+        expect((await child.describe()).runId).toBe(childRunId);
+
+        // Deleting the entity cancels it.
+        await parent.signal('delete', { data: { id: listingId }, entityName: 'Listing' });
+        expect(
+          await waitFor(
+            () => statusOf(child),
+            (status) => status === 'CANCELLED'
+          )
+        ).toBe('CANCELLED');
+
+        // Added again, it gets a new child (ALLOW_DUPLICATE_FAILED_ONLY; REJECT_DUPLICATE refused it for good).
+        await parent.signal('update', {
+          data: { id: userId, listings: [{ id: listingId, name: 'Again' }] },
+          entityName: 'User'
+        });
+        const again = await waitFor(
+          async () => {
+            const { runId, status } = await child.describe();
+            return { newRun: runId !== childRunId, status: status.name };
+          },
+          (value) => value.newRun && value.status === 'RUNNING'
+        );
+        expect(again).toEqual({ newRun: true, status: 'RUNNING' });
+      } finally {
+        for (const handle of [parent, child]) await handle.terminate('test done').catch(() => undefined);
+      }
+    });
+
+    it('Should load the data again for an apiToken changed while execute() runs', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldReloadForTokenChangedDuringExecute, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId }, apiToken: 'old' }]
+      });
+      try {
+        expect(
+          await waitFor(
+            () => handle.query('phase'),
+            (phase) => phase === 'waiting'
+          )
+        ).toBe('waiting');
+        expect(await handle.query('loadedWith')).toBe('old');
+
+        await handle.signal('apiToken', 'new');
+        const loaded = await waitFor(
+          async () => ({ loads: await handle.query('loads'), loadedWith: await handle.query('loadedWith') }),
+          (value) => value.loads >= 2
+        );
+        expect(loaded).toEqual({ loads: 2, loadedWith: 'new' });
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
   });
 
   describe('Error Handling and Recovery', () => {

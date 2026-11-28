@@ -70,5 +70,7 @@ export {
   ShouldRunDependentActions,
   ShouldKeepConstructorDefaults,
   ShouldIdleAfterMemoWrite,
-  ShouldStepThroughLargeState
+  ShouldStepThroughLargeState,
+  ShouldManageStrictChildrenAfterContinueAsNew,
+  ShouldReloadForTokenChangedDuringExecute
 } from './ShouldFixReview2Findings';
