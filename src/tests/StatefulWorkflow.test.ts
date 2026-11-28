@@ -1886,5 +1886,31 @@ describe('StatefulWorkflow', () => {
         await handle.terminate('test done');
       }
     });
+
+    it('Should save a memo property written by a custom signal', async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldSaveMemoWrittenBySignal, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('executes'),
+          (executes) => executes >= 1
+        );
+        // Idle now; only the custom signal's memo write can make the loop save the memo.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await handle.signal('setNote', 'hello');
+        const note = await waitFor(
+          async () => ((await getMemo(handle)) as any).properties?.note,
+          (value) => value === 'hello',
+          5000
+        );
+        expect(note).toBe('hello');
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
   });
 });

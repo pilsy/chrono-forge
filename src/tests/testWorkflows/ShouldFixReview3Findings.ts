@@ -71,3 +71,24 @@ export class ShouldNotStartExecuteDuringAction extends StatefulWorkflow {
     this.seen.push({ phase: 'end', inAction: this.inAction });
   }
 }
+
+/** A memo-backed property written by a custom signal: the memo must update without anything else waking the loop. */
+@Temporal({ schemaName: 'User' })
+export class ShouldSaveMemoWrittenBySignal extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+
+  @Property({ memo: 'note', set: false })
+  protected note: string = '';
+
+  @Property({ set: false })
+  protected executes = 0;
+
+  @Signal()
+  protected setNote(value: string): void {
+    this.note = value;
+  }
+
+  async execute() {
+    this.executes++;
+  }
+}

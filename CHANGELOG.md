@@ -23,7 +23,9 @@
     slept 2.5 s; its passes are now 10 at a time with a short timer between, so its history grows faster. Lower
     `maxImmediatePasses` for a large state (each pass re-diffs the whole state).
   - Setting `pendingIteration` inside `execute()` runs another pass, as documented (2.0.0 cleared it).
-  - Writing a memo-backed `@Property` no longer wakes the loop; setting it by its signal still does.
+  - Writing a memo-backed `@Property` inside `execute()` no longer wakes the loop (the pass saves the memo anyway).
+    A write from anywhere else, such as a custom `@Signal` or an `@On` listener, still wakes it, as does setting the
+    property by its signal.
   - Queued state changes apply in dispatch order, in per-origin batches: each batch emits its own events and
     propagates on its own.
   - A sync dispatch (an `update` or `delete` signal, `setState`) and an `@Action`'s pre-processing apply everything

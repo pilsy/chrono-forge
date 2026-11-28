@@ -424,6 +424,9 @@ export abstract class StatefulWorkflow<
   /** 2.0.1: how many @Action()s are running; `actionRunning` is true while it is above 0. */
   protected actionsRunning = 0;
 
+  /** 2.0.1: true while the loop runs execute(); a memo-backed @Property written then doesn't wake the loop. */
+  protected executing = false;
+
   /** StatefulWorkflow keeps its 1.x default: an action Update still running when the workflow ends is abandoned silently. */
   protected actionUnfinishedPolicy: HandlerUnfinishedPolicy = HandlerUnfinishedPolicy.ABANDON;
 
@@ -1141,7 +1144,12 @@ export abstract class StatefulWorkflow<
             // set while execute() runs is kept.
             this.pendingIteration = false;
           }
-          this.result = await this.execute();
+          this.executing = true;
+          try {
+            this.result = await this.execute();
+          } finally {
+            this.executing = false;
+          }
         }
 
         if (!this.forge201 && this.pendingUpdate) {
@@ -3009,10 +3017,12 @@ export abstract class StatefulWorkflow<
           set: (value) => {
             if (useMemoPath || memoKeyString) {
               dottie.set(this._memoProperties, resolveMemoKey(), value);
-              // 2.0.1: a write no longer wakes the loop (the loop saves the memo after every pass). Since the loop keeps
-              // a wake-up set during execute(), an execute() that wrote a memo property ran again at once, on every
-              // pass. The property's signal still wakes it (setPropertyFromSignal).
-              if (!this.forge201) {
+              // 2.0.1: a write made inside execute() no longer wakes the loop (the loop saves the memo after every
+              // pass). Since the loop keeps a wake-up set during execute(), an execute() that wrote a memo property ran
+              // again at once, on every pass. A write from anywhere else (a custom @Signal, an @On listener, an action)
+              // still wakes it, as in 2.0.0, or the memo stayed stale until something else woke the loop. The
+              // property's own signal always wakes it (setPropertyFromSignal).
+              if (!this.forge201 || !this.executing) {
                 this.pendingIteration = true;
               }
             }
@@ -3205,6 +3215,7 @@ export abstract class StatefulWorkflow<
     try {
       this.actionRunning = false;
       this.actionsRunning = 0;
+      this.executing = false;
       this.pendingIteration = false;
       this.pendingUpdate = false;
       this.iteration = 0;

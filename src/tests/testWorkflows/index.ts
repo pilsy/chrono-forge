@@ -74,4 +74,8 @@ export {
   ShouldManageStrictChildrenAfterContinueAsNew,
   ShouldReloadForTokenChangedDuringExecute
 } from './ShouldFixReview2Findings';
-export { ShouldNotBlockBehindWaitingAction, ShouldNotStartExecuteDuringAction } from './ShouldFixReview3Findings';
+export {
+  ShouldNotBlockBehindWaitingAction,
+  ShouldNotStartExecuteDuringAction,
+  ShouldSaveMemoWrittenBySignal
+} from './ShouldFixReview3Findings';
