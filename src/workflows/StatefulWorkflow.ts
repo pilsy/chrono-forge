@@ -84,7 +84,7 @@ import { getMetadata } from '../utils/metadata';
  * - The `ManagedPath` type captures a comprehensive set of configuration options for entity management, supporting both single and composite entities.
  * - Proper configuration is crucial for robust, automated workflow operations, ensuring effective entity lifecycle handling.
  */
-export type ManagedPath = {
+export type ManagedPath<W = any> = {
   entityName?: string;
   path?: string;
   workflowType?: string;
@@ -121,11 +121,11 @@ export type ManagedPath = {
       selector?: string;
     };
   };
-  processData?: (
-    this: StatefulWorkflow,
-    entity: Record<string, any>,
-    data: StatefulWorkflow['data']
-  ) => Record<string, any>;
+  /**
+   * Called with the workflow as `this` (2.0.1). Type `this` as your workflow class, e.g.
+   * `processData(this: MyWorkflow, entity) { ... }`, or use `ManagedPaths<MyWorkflow>`.
+   */
+  processData?: (this: W, entity: Record<string, any>, data: StatefulWorkflow['data']) => Record<string, any>;
 };
 
 /**
@@ -135,8 +135,8 @@ export type ManagedPath = {
  * within workflows, capturing details such as entity identifiers, workflow types, and start conditions.
  * @see ManagedPath
  */
-export type ManagedPaths = {
-  [path: string]: ManagedPath;
+export type ManagedPaths<W = any> = {
+  [path: string]: ManagedPath<W>;
 };
 
 /**
@@ -263,8 +263,10 @@ export type StatefulWorkflowOptions = {
     autoStart?: boolean;
     /**
      * 2.0.1, opt-in (the default in 3.0): safe defaults for managed children. Unless a managed path sets its own:
-     * `workflowIdReusePolicy` REJECT_DUPLICATE, `parentClosePolicy` ABANDON, `retry.maximumAttempts` 1. A child
-     * cancelled from outside is not started again.
+     * `workflowIdReusePolicy` ALLOW_DUPLICATE_FAILED_ONLY (an entity removed and added again gets a new child once the
+     * old one was cancelled), `parentClosePolicy` ABANDON, `retry.maximumAttempts` 1. A child cancelled from outside
+     * is not started again. A child that is already running (e.g. after the parent continued as new) is attached to,
+     * so updates, deletions and forwarded signals still reach it.
      */
     strict?: boolean;
     update?: {
@@ -419,6 +421,12 @@ export abstract class StatefulWorkflow<
    */
   protected actionRunning: boolean = false;
 
+  /** 2.0.1: how many @Action()s are running; `actionRunning` is true while it is above 0. */
+  protected actionsRunning = 0;
+
+  /** 2.0.1: true while the loop runs execute(); a memo-backed @Property written then doesn't wake the loop. */
+  protected executing = false;
+
   /** StatefulWorkflow keeps its 1.x default: an action Update still running when the workflow ends is abandoned silently. */
   protected actionUnfinishedPolicy: HandlerUnfinishedPolicy = HandlerUnfinishedPolicy.ABANDON;
 
@@ -478,17 +486,6 @@ export abstract class StatefulWorkflow<
    * Current workflow iteration count.
    */
   protected iteration = 0;
-
-  /**
-   * 2.0.1: passes in a row that ended with changes still pending, each followed at once by another pass.
-   */
-  protected immediatePasses = 0;
-
-  /**
-   * 2.0.1: after this many immediate passes in a row the loop sleeps once (2.5 s), so an execute() that leaves changes
-   * on every pass yields instead of running the workflow task into Temporal's deadlock detector.
-   */
-  protected maxImmediatePasses = 100;
 
   /**
    * Internal reference to the Schema instance for this workflow.
@@ -988,6 +985,8 @@ export abstract class StatefulWorkflow<
     this.options.saveStateToMemo = this.options.saveStateToMemo === true;
 
     this.stateManager = StateManager.getInstance(workflow.workflowInfo().workflowId);
+    // 2.0.1: changes apply in dispatch order; a run recorded on 2.0.0 keeps 2.0.0's order.
+    this.stateManager.orderedDispatch = this.forge201;
 
     if (this.params?.ancestorWorkflowIds) {
       this.ancestorWorkflowIds = this.params.ancestorWorkflowIds;
@@ -1031,22 +1030,6 @@ export abstract class StatefulWorkflow<
 
     this.apiUrl = this.params?.apiUrl ?? options?.apiUrl;
     this.apiToken = this.params?.apiToken;
-
-    // 2.0.1: queue the start state and data here, before any signal or update handler is bound. They used to be
-    // queued in onSetup, after handlers that arrived with the start (signal-with-start, update-with-start) had already
-    // changed state, so the start data was merged over them (an empty list in it wiped what a signal had added).
-    // Queued, not applied: the first pass still emits `created` and starts managed children.
-    if (this.params?.state && !isEmpty(this.params?.state)) {
-      void this.stateManager.dispatch(setState(this.params.state), false, workflow.workflowInfo().workflowId);
-    }
-
-    if (this.params?.data && !isEmpty(this.params?.data)) {
-      void this.stateManager.dispatch(
-        updateEntity(this.params.data, this.entityName),
-        false,
-        workflow.workflowInfo().workflowId
-      );
-    }
   }
 
   @On('setup')
@@ -1055,6 +1038,23 @@ export abstract class StatefulWorkflow<
       for (const subscription of this.params.subscriptions) {
         await this.subscribe(subscription);
       }
+    }
+
+    // The start state and data are queued here, after subclass constructors (which may adjust `this.params`) and before
+    // any signal or update handler is bound (handlers are bound on `init`, which follows `setup`). Queued, not applied:
+    // the first pass emits `created` and starts managed children. A signal or update that arrives with the start
+    // (signal-with-start, update-with-start) is dispatched behind them, so it applies on top of the start data
+    // (2.0.1: `StateManager.dispatch` keeps dispatch order; 2.0.0 applied a sync dispatch ahead of the queue).
+    if (this.params?.state && !isEmpty(this.params?.state)) {
+      await this.stateManager.dispatch(setState(this.params.state), false, workflow.workflowInfo().workflowId);
+    }
+
+    if (this.params?.data && !isEmpty(this.params?.data)) {
+      await this.stateManager.dispatch(
+        updateEntity(this.params.data, this.entityName),
+        false,
+        workflow.workflowInfo().workflowId
+      );
     }
   }
 
@@ -1091,6 +1091,11 @@ export abstract class StatefulWorkflow<
 
     try {
       while (this.iteration <= this.maxIterations) {
+        if (!this.forge201 && this.pendingIteration) {
+          // 2.0.0 (a run recorded before 2.0.1): clear the wake-up before the wait.
+          this.pendingIteration = false;
+        }
+
         await workflow.condition(
           () =>
             (typeof (this as any).condition === 'function' && (this as any).condition()) ||
@@ -1103,10 +1108,17 @@ export abstract class StatefulWorkflow<
           // @ts-ignore
           this.conditionTimeout ?? undefined
         );
-        // 2.0.1: consume the wake-up after the wait, not before it. Clearing it before the wait dropped a wake-up that
-        // arrived before the loop first waited (a state change made by a signal sent with the start) or while
-        // execute() ran, and the loop slept with work pending.
-        this.pendingIteration = false;
+        let loadRequested = false;
+        if (this.forge201) {
+          // 2.0.1: consume the wake-up after the wait, not before it. Clearing it before the wait dropped a wake-up
+          // that arrived before the loop first waited (a state change made by a signal sent with the start) or while
+          // execute() ran, and the loop slept with work pending.
+          this.pendingIteration = false;
+          // The same for `pendingUpdate`: it was cleared after execute(), so an apiToken change made while execute()
+          // ran never reloaded the data with the new token.
+          loadRequested = this.shouldLoadData();
+          this.pendingUpdate = false;
+        }
         this.log.trace(`executeWorkflow: ${this.iteration}`);
 
         if (this.status === 'paused') {
@@ -1120,31 +1132,59 @@ export abstract class StatefulWorkflow<
           await this.finishCancel();
         }
 
-        if (!this.isInTerminalState() && this.shouldLoadData()) {
+        if (!this.isInTerminalState() && (this.forge201 ? loadRequested : this.shouldLoadData())) {
           await this.loadDataAndEnqueue();
         }
 
         if (!this.isInTerminalState()) {
           await this.processState();
-          this.result = await this.execute();
+          if (this.forge201) {
+            // 2.0.1: the execute() below sees the changes this processState() applied, so the wake-up they set
+            // (stateChanged) is consumed here. Left set, it ran execute() a second time for the same changes. A wake-up
+            // set while execute() runs is kept.
+            this.pendingIteration = false;
+          }
+          this.executing = true;
+          try {
+            this.result = await this.execute();
+          } finally {
+            this.executing = false;
+          }
         }
 
-        if (this.pendingUpdate) {
+        if (!this.forge201 && this.pendingUpdate) {
           this.pendingUpdate = false;
         }
 
         // 2.0.1: changes that execute() left pending are applied by another pass at once. 2.0 slept 2.5 s first, which
         // cost a state machine that writes one step per pass about 8 s per task. An execute() that leaves changes on
-        // every pass still yields: after `maxImmediatePasses` passes in a row, one 2.5 s sleep, as before.
+        // every pass still yields: after `maxImmediatePasses` passes in a row, a short timer (`immediatePassYield`).
+        // A run recorded on 2.0.0 still sleeps 2.5 s after every such pass.
         if (!this.isInTerminalState() && this.pendingChanges.length) {
-          if (++this.immediatePasses >= this.maxImmediatePasses) {
-            this.log.warn(`Pending changes after ${this.immediatePasses} passes: ${this.pendingChanges.length}`);
-            this.immediatePasses = 0;
+          if (!this.forge201) {
+            this.log.warn(`Pending changes after processing: ${this.pendingChanges.length}`);
             await workflow.sleep(2500);
+          } else if (++this.immediatePasses >= this.maxImmediatePasses) {
+            this.log.debug(`Pending changes after ${this.immediatePasses} passes: ${this.pendingChanges.length}`);
+            this.immediatePasses = 0;
+            await workflow.sleep(this.immediatePassYield);
           }
           continue;
         }
-        this.immediatePasses = 0;
+
+        if (this.forge201 && !this.isInTerminalState() && (this.pendingIteration || this.pendingUpdate)) {
+          // 2.0.1: a wake-up set while execute() ran (by execute() itself, as `pendingIteration`'s docs suggest, or by
+          // a signal; `pendingUpdate` too) runs the next pass at once. It counts toward the same guard, so an execute()
+          // that sets it on every pass still yields after `maxImmediatePasses` passes in a row, instead of looping up to
+          // `maxIterations` in one workflow task into Temporal's deadlock detector.
+          if (++this.immediatePasses >= this.maxImmediatePasses) {
+            this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
+            this.immediatePasses = 0;
+            await workflow.sleep(this.immediatePassYield);
+          }
+        } else {
+          this.immediatePasses = 0;
+        }
 
         if (this.isInTerminalState()) {
           if (this.status !== 'errored') {
@@ -1425,6 +1465,24 @@ export abstract class StatefulWorkflow<
    */
   protected async processState(): Promise<void> {
     this.log.debug(`processState`);
+
+    if (this.forge201) {
+      // 2.0.1: wait for running actions and for processing in one condition, and check again after waking. Two waits
+      // in a row let an action start between them, and state was processed and execute() run while it ran. An action
+      // that arrives while the changes below are applied waits for them, then starts in the same activation as the
+      // execute() after this returns; so wait again until no action runs after processing too. execute() therefore
+      // never starts while an action runs; an action that arrives during execute() still overlaps it, as in 2.0.0.
+      do {
+        while (this.actionRunning || this.stateManager.processing) {
+          this.log.trace(`Waiting for running actions and state processing to finish...`);
+          await workflow.condition(() => !this.actionRunning && !this.stateManager.processing);
+        }
+        if (this.pendingChanges.length) {
+          await this.stateManager.processChanges();
+        }
+      } while (this.actionRunning || this.stateManager.processing);
+      return;
+    }
 
     if (this.actionRunning) {
       this.log.trace(`Action is running, waiting for all changes to be made before processing...`);
@@ -1861,7 +1919,9 @@ export abstract class StatefulWorkflow<
 
     // 2.0.1: a signal or update that arrives with the start can change state before executeWorkflow configured the
     // managed paths; configure them on first need so those changes start their children too.
-    this.ensureManagedPaths();
+    if (this.forge201) {
+      this.ensureManagedPaths();
+    }
 
     const newData = limitRecursion(this.id, this.entityName, newState, this.stateManager);
     const oldData = limitRecursion(this.id, this.entityName, previousState);
@@ -2056,7 +2116,7 @@ export abstract class StatefulWorkflow<
       ? `${config.entityName}-${compositeId}-${this.id}`
       : `${config.entityName}-${compositeId}`;
 
-    const handle = this.handles.get(workflowId);
+    const handle = this.handles.get(workflowId) ?? this.attachedChildren.get(workflowId);
     if (handle) {
       await this.cancelChildWorkflow(handle);
     }
@@ -2194,15 +2254,65 @@ export abstract class StatefulWorkflow<
       return;
     }
 
-    const existingHandle = this.handles.get(workflowId);
+    const existingHandle = this.handles.get(workflowId) ?? this.attachedChildren.get(workflowId);
     const hasStateChanged = !isEqual(previousItem, newItem);
 
     if (hasStateChanged || !existingHandle) {
-      if (existingHandle && 'result' in existingHandle) {
+      if (existingHandle && ('result' in existingHandle || this.attachedChildren.has(workflowId))) {
         await this.updateChildWorkflow(config, existingHandle, newItem, newState, previousState, differences);
       } else if (!existingHandle && !isEmpty(differences)) {
         await this.startChildWorkflow(config, itemId, workflowId, newItem, newState);
       }
+    }
+  }
+
+  private managedPathsConfigured = false;
+
+  /**
+   * 2.0.1, `children.strict`: managed children this run found already running instead of starting them (after
+   * continue-as-new, the previous run's children keep running under ABANDON). Updates, cancels and forwarded signals
+   * reach them through these handles.
+   */
+  protected attachedChildren: Map<string, workflow.ExternalWorkflowHandle> = new Map();
+
+  /** Forward a signal to the children this run started and to the ones it attached to. */
+  protected async forwardSignalToChildren(signalName: string, ...args: unknown[]): Promise<void> {
+    await super.forwardSignalToChildren(signalName, ...args);
+    for (const handle of this.attachedChildren.values()) {
+      try {
+        await handle.signal(signalName, ...args);
+      } catch (error: any) {
+        this.log.error(
+          `Failed to forward signal '${signalName}' to child workflow ${handle.workflowId}: ${error?.message}`
+        );
+      }
+    }
+  }
+
+  /** Cancel the children this run attached to as well as the ones it started. */
+  protected async cancelChildren(): Promise<void> {
+    for (const handle of Array.from(this.attachedChildren.values())) {
+      try {
+        await handle.cancel();
+      } catch (error: any) {
+        this.log.error(`Failed to cancel child workflow ${handle.workflowId}: ${error?.message}`);
+      }
+    }
+    this.attachedChildren.clear();
+    await super.cancelChildren();
+  }
+
+  /** `children.strict` from the options (see StatefulWorkflowOptions). */
+  protected strictChildren(): boolean {
+    // A run recorded on 2.0.0 keeps 2.0.0's child options, even after `strict` is turned on.
+    return this.forge201 && (this.options as StatefulWorkflowOptions | undefined)?.children?.strict === true;
+  }
+
+  /** Configure `managedPaths` from the schema once, on first need (field initializers have run by then). */
+  protected ensureManagedPaths(): void {
+    if (!this.managedPathsConfigured && this.schema) {
+      this.configureManagedPaths(this.schema);
+      this.managedPathsConfigured = true;
     }
   }
 
@@ -2238,21 +2348,6 @@ export abstract class StatefulWorkflow<
    * - The method relies on the structure provided by `parentSchema` to accurately configure management paths
    *   necessary for processing entity states.
    */
-  private managedPathsConfigured = false;
-
-  /** `children.strict` from the options (see StatefulWorkflowOptions). */
-  protected strictChildren(): boolean {
-    return (this.options as StatefulWorkflowOptions | undefined)?.children?.strict === true;
-  }
-
-  /** Configure `managedPaths` from the schema once, on first need (field initializers have run by then). */
-  protected ensureManagedPaths(): void {
-    if (!this.managedPathsConfigured && this.schema) {
-      this.configureManagedPaths(this.schema);
-      this.managedPathsConfigured = true;
-    }
-  }
-
   protected configureManagedPaths(
     parentSchema: Schema & { schema?: { [key: string]: Schema & [{ _idAttribute: string; _key: string }] } }
   ): void {
@@ -2361,7 +2456,7 @@ export abstract class StatefulWorkflow<
         parentClosePolicy = strict ? workflow.ParentClosePolicy.ABANDON : workflow.ParentClosePolicy.TERMINATE,
         workflowIdConflictPolicy = workflow.WorkflowIdConflictPolicy.TERMINATE_EXISTING,
         workflowIdReusePolicy = strict
-          ? workflow.WorkflowIdReusePolicy.REJECT_DUPLICATE
+          ? workflow.WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY
           : workflow.WorkflowIdReusePolicy.ALLOW_DUPLICATE,
         workflowTaskTimeout = 30000,
         startDelay = 1000,
@@ -2496,8 +2591,15 @@ export abstract class StatefulWorkflow<
       // 2.0.1: a child with this ID already exists (still running, or closed under a reuse policy that refuses it,
       // e.g. after continue-as-new dropped the handles). Rethrowing stopped the whole state-change pass, so later
       // children in the same pass never started. Log it and go on with the others.
-      if (err instanceof WorkflowExecutionAlreadyStartedError) {
-        this.log.warn(`Child workflow ${workflowId} already exists; not starting it again`);
+      if (this.forge201 && err instanceof WorkflowExecutionAlreadyStartedError) {
+        if (this.strictChildren()) {
+          // children.strict: the child is still running, e.g. started by this workflow's run before continue-as-new
+          // (ABANDON keeps it running). Attach to it, so updates, cancels and forwarded signals still reach it.
+          this.attachedChildren.set(workflowId, workflow.getExternalWorkflowHandle(workflowId));
+          this.log.info(`Child workflow ${workflowId} is already running; attached to it`);
+        } else {
+          this.log.warn(`Child workflow ${workflowId} already exists; not starting it again`);
+        }
         return;
       }
       if (err instanceof Error) {
@@ -2553,7 +2655,7 @@ export abstract class StatefulWorkflow<
    */
   protected async updateChildWorkflow(
     config: ManagedPath,
-    handle: workflow.ChildWorkflowHandle<any>,
+    handle: workflow.ChildWorkflowHandle<any> | workflow.ExternalWorkflowHandle,
     newItem: any,
     newState: any,
     previousState: any,
@@ -2683,12 +2785,13 @@ export abstract class StatefulWorkflow<
    * - Provides detailed error logging to aid in debugging cancellation issues
    * - Uses the external workflow handle mechanism for cancellation operations
    */
-  protected async cancelChildWorkflow(handle: workflow.ChildWorkflowHandle<any>) {
+  protected async cancelChildWorkflow(handle: workflow.ChildWorkflowHandle<any> | workflow.ExternalWorkflowHandle) {
     this.log.trace(`Cancelling child workflow: ${handle.workflowId}`);
     try {
       if (handle) {
         // Remove the handle from the handles map before cancellation, so we don't try to restart it
         this.handles.delete(handle.workflowId);
+        this.attachedChildren.delete(handle.workflowId);
 
         const extHandle = workflow.getExternalWorkflowHandle(handle.workflowId);
         await extHandle.cancel();
@@ -2866,6 +2969,17 @@ export abstract class StatefulWorkflow<
    * - Supports both direct property access and path-based access
    * - Designed to work with the Property decorator from the decorators module
    */
+  /** 2.0.1: the memo-backed @Property()s (`memo` set), whose signal wakes the loop. */
+  private readonly memoPropertyKeys = new Set<string>();
+
+  /** 2.0.1: a memo-backed property set by its signal wakes the loop, as 2.0.0's memo setter did for every write. */
+  protected setPropertyFromSignal(propertyKey: string, value: unknown): void {
+    super.setPropertyFromSignal(propertyKey, value);
+    if (this.forge201 && this.memoPropertyKeys.has(propertyKey)) {
+      this.pendingIteration = true;
+    }
+  }
+
   protected async bindProperties() {
     await super.bindProperties();
 
@@ -2886,6 +3000,10 @@ export abstract class StatefulWorkflow<
         this._memoProperties[resolveMemoKey()] = Reflect.get(this, propertyKey);
       }
 
+      if (useMemoPath || memoKeyString) {
+        this.memoPropertyKeys.add(propertyKey);
+      }
+
       if (isStringPath || memoKeyString) {
         Object.defineProperty(this, propertyKey, {
           get: () => {
@@ -2899,7 +3017,14 @@ export abstract class StatefulWorkflow<
           set: (value) => {
             if (useMemoPath || memoKeyString) {
               dottie.set(this._memoProperties, resolveMemoKey(), value);
-              this.pendingIteration = true;
+              // 2.0.1: a write made while execute() runs, including by a handler (a custom @Signal, an @On listener)
+              // that runs during one of its awaits, no longer wakes the loop; the memo is saved when the pass ends.
+              // Since the loop keeps a wake-up set during execute(), an execute() that wrote a memo property ran again
+              // at once, on every pass. A write at any other time still wakes the loop, as in 2.0.0, or the memo stayed
+              // stale until something else woke it. The property's own signal always wakes it (setPropertyFromSignal).
+              if (!this.forge201 || !this.executing) {
+                this.pendingIteration = true;
+              }
             }
             if (isStringPath) {
               dottie.set(this.data || (this.data = {}), path, value);
@@ -3014,26 +3139,56 @@ export abstract class StatefulWorkflow<
    * - Sets pendingUpdate to true to ensure state is processed after action execution
    */
   protected async runAction(methodName: string, ...args: any[]): Promise<any> {
-    // 2.0.1: apply queued changes first, so an action sees the latest state: in an update-with-start, the start data
-    // is still queued when the action runs, and `this.data` was undefined.
-    if (this.pendingChanges.length) {
-      await this.processState();
-    }
-    this.actionRunning = true;
     let result: any;
     let error: any;
 
+    // 2.0.1: the guard is set before anything else, so the loop doesn't start processing state or start execute()
+    // while an action runs (it was set after the pre-processing below, and the loop could slip in between). An action
+    // that arrives while execute() already runs still overlaps it, as in 2.0.0. The guard counts running actions, so
+    // the first of two to finish no longer clears it while the other still runs.
+    if (this.forge201) {
+      this.actionsRunning++;
+    }
+    this.actionRunning = true;
+
     try {
+      if (this.forge201 && (this.pendingChanges.length || this.stateManager.processing)) {
+        // 2.0.1: apply queued changes first, so an action sees the latest state: in an update-with-start, the start
+        // data is still queued when the action runs, and `this.data` was undefined. Applied directly, without waiting
+        // for other running actions: an action that waited for another one that waited for it deadlocked both.
+        await workflow.condition(() => !this.stateManager.processing);
+        if (this.pendingChanges.length) {
+          await this.stateManager.processChanges();
+        }
+      }
       result = await (this as any)[methodName].apply(this, args);
     } catch (err: any) {
       error = err;
       this.log.error(error);
     } finally {
-      this.actionRunning = false;
+      if (this.forge201) {
+        this.actionsRunning--;
+        this.actionRunning = this.actionsRunning > 0;
+      } else {
+        this.actionRunning = false;
+      }
       this.pendingIteration = true;
     }
 
-    await workflow.condition(() => !this.stateManager.processing && !this.pendingIteration);
+    // 2.0.1: while other actions run, the loop stays parked until the last one ends and never clears the wake-up: this
+    // Update hung until they all ended, forever if one of them waited for something this Update's caller does only
+    // after it returns. That also holds for an action that starts while this one waits (the loop then waits for it
+    // after processing), so the condition is checked again on every wake. Whenever another action runs once the wait
+    // ends, apply the pending changes directly (as the pre-processing above does; they include writes execute()
+    // queued) and return. That covers the case where the loop, idle at the top, woke first, consumed the wake-up and
+    // parked for the other action, so the wait passed on `!pendingIteration` with this action's writes still queued.
+    // The loop runs execute() once the last action ends. On 2.0.0 this is the plain wait.
+    await workflow.condition(
+      () => !this.stateManager.processing && (!this.pendingIteration || (this.forge201 && this.actionsRunning > 0))
+    );
+    if (this.forge201 && this.actionsRunning > 0 && this.pendingChanges.length) {
+      await this.stateManager.processChanges();
+    }
 
     // 2.0: an error fails the Update, not the workflow task (1.x made it a plain Error, so the caller hung and the
     // workflow timed out).
@@ -3061,12 +3216,15 @@ export abstract class StatefulWorkflow<
   protected cleanup(): void {
     try {
       this.actionRunning = false;
+      this.actionsRunning = 0;
+      this.executing = false;
       this.pendingIteration = false;
       this.pendingUpdate = false;
       this.iteration = 0;
       this.immediatePasses = 0;
       this.selectorPatternCache.clear();
       this.subscriptionHandles.clear();
+      this.attachedChildren.clear();
       this.ancestorHandles.clear();
       this.ancestorWorkflowIds.length = 0;
       this._memoProperties = {};

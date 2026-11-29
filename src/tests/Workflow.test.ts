@@ -5,6 +5,16 @@ import { v4 as uuid4 } from 'uuid';
 import * as workflows from './testWorkflows';
 
 describe('Workflow', () => {
+  /** Poll `read` until `done` holds or `timeout` ms pass, then return the last value read. */
+  const waitFor = async (read, done, timeout = 15000, interval = 200) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const value = await read();
+      if (done(value) || Date.now() > deadline) return value;
+      await new Promise((resolve) => setTimeout(resolve, interval));
+    }
+  };
+
   let execute;
   let signalWithStart;
 
@@ -455,11 +465,36 @@ describe('Workflow', () => {
   describe('2.0.1 loop', () => {
     it('Should run another pass for a wake-up signalled while execute() runs (no lost wake-up)', async () => {
       const handle = await execute(workflows.ShouldKeepWakeUpDuringExecute);
-      await sleep(1000);
+      // The first pass is in execute() (it sleeps 3 s there); the wake-up arrives meanwhile.
+      expect(
+        await waitFor(
+          () => handle.query('passes'),
+          (passes) => passes >= 1
+        )
+      ).toBe(1);
       await handle.signal('wake');
-      await sleep(4000);
 
-      expect(await handle.query('passes')).toBe(2);
+      expect(
+        await waitFor(
+          () => handle.query('passes'),
+          (passes) => passes >= 2
+        )
+      ).toBe(2);
+      await handle.terminate('test done');
+    });
+
+    it('Should yield after maxImmediatePasses passes when execute() wakes the loop itself', async () => {
+      const handle = await execute(workflows.ShouldYieldBaseLoopOnSelfWakeUp);
+
+      // 25 passes, 24 of them woken by execute() itself: a short timer after passes 10 and 20.
+      expect(
+        await waitFor(
+          () => handle.query('passes'),
+          (passes) => passes >= 25
+        )
+      ).toBe(25);
+      const { events } = await handle.fetchHistory();
+      expect(events.filter((event) => !!event.timerStartedEventAttributes)).toHaveLength(2);
       await handle.terminate('test done');
     });
   });

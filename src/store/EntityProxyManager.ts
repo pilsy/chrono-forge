@@ -89,8 +89,8 @@ export class EntityProxyManager {
 
     // Setup mutation handler for this entity
     mutationTree.onMutation((mutation: ProxyMutation) => {
-      // Only handle mutations for this specific entity: the exact `<entityName>.<entityId>.` prefix, so `User.1`
-      // never handles a mutation of `User.10`.
+      // Only handle mutations for this specific entity (each proxy has its own mutation tree; handleEntityMutation
+      // checks the exact `<entityName>.<entityId>.` prefix again).
       if (mutation.path.startsWith(`${entityName}.${entityId}.`)) {
         this.handleEntityMutation(entityName, entityId, mutation);
       }

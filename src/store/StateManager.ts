@@ -149,6 +149,12 @@ export class StateManager extends EventEmitter {
   private readonly _queue: Queue<QueueItem> = new Queue();
 
   /**
+   * 2.0.1: apply changes in the order they were dispatched (see `dispatch`). A StatefulWorkflow sets it to false for a
+   * run recorded on 2.0.0, which keeps 2.0.0's order on replay.
+   */
+  public orderedDispatch = true;
+
+  /**
    * Gets the current action queue
    * @returns Array of pending QueueItems
    */
@@ -168,11 +174,24 @@ export class StateManager extends EventEmitter {
     const actionArray = Array.isArray(actions) ? actions : [actions];
     const queueItems = actionArray.map((action) => ({ action, origin }));
 
+    if (!this.orderedDispatch) {
+      // 2.0.0 (a workflow run recorded before 2.0.1): a sync dispatch applies its own changes at once.
+      if (sync && !this._processing) {
+        await this.processChanges(queueItems);
+      } else {
+        queueItems.forEach((item) => this._queue.enqueue(item));
+      }
+      return;
+    }
+
     // 2.0.1: changes apply in the order they were dispatched. A sync dispatch used to apply its own changes at once,
     // ahead of changes already queued (such as a workflow's start data), which were then merged over it.
     queueItems.forEach((item) => this._queue.enqueue(item));
     if (sync && !this._processing) {
-      await this.processChanges();
+      // Everything queued up to and including this dispatch's own changes is applied before it returns, however many
+      // that is (the loop's processChanges() takes at most 100 per call). Changes queued meanwhile, by event handlers,
+      // wait for the next call.
+      await this.processQueued(this._queue.length);
     }
   }
 
@@ -184,18 +203,59 @@ export class StateManager extends EventEmitter {
    * @returns Promise that resolves when processing is complete
    */
   async processChanges(items?: QueueItem[]): Promise<void> {
-    const origins: Set<string> = new Set();
-    const pendingChanges = items ?? this._queue;
-    const previousState = this._state;
+    if (items || !this.orderedDispatch) {
+      this._processing = true;
+      try {
+        await this.applyChanges(items ?? this._queue);
+      } finally {
+        // 2.0.1: a reducer error no longer leaves `processing` set, which blocked every later change.
+        this._processing = false;
+      }
+      return;
+    }
+    await this.processQueued(Math.min(this._queue.length, 100));
+  }
 
+  /**
+   * 2.0.1: apply the next `count` queued changes in per-origin batches. Changes in a row from the same origin form one
+   * batch, and the batches apply in queue order, each with its own origins, events and propagation. One merged batch
+   * lost both: a batch that includes this instance's own ID emits no per-entity events (an outside `Listing.*:added`
+   * was dropped), and a batch that includes an ancestor's ID propagates nothing to subscribers (a child's own write,
+   * merged with its parent's update, never reached the parent).
+   * @param count - How many queued changes to apply
+   */
+  private async processQueued(count: number): Promise<void> {
+    const items: QueueItem[] = [];
+    while (items.length < count && this._queue.length > 0) {
+      items.push(this._queue.dequeue() as QueueItem);
+    }
     this._processing = true;
+    try {
+      while (items.length > 0) {
+        await this.applyChanges(items, true);
+      }
+    } finally {
+      this._processing = false;
+    }
+  }
+
+  /**
+   * Applies one batch of changes (up to 100) and emits their state change events. The caller sets `processing`.
+   * @param pendingChanges - The queue or array to take the changes from
+   * @param sameOrigin - Stop the batch before the first change from a different origin (2.0.1)
+   */
+  private async applyChanges(pendingChanges: Queue<QueueItem> | QueueItem[], sameOrigin = false): Promise<void> {
+    const origins: Set<string> = new Set();
+    const previousState = this._state;
 
     let newState;
     let itemsProcessed = 0;
     const startTime = Date.now();
     const MAX_PROCESSING_TIME = 30000; // 30 seconds in milliseconds
+    const batchOrigin = Array.isArray(pendingChanges) ? pendingChanges[0]?.origin : undefined;
 
     while (pendingChanges.length > 0 && itemsProcessed < 100 && Date.now() - startTime < MAX_PROCESSING_TIME) {
+      if (sameOrigin && Array.isArray(pendingChanges) && pendingChanges[0].origin !== batchOrigin) break;
       const item = Array.isArray(pendingChanges) ? pendingChanges.shift() : pendingChanges.dequeue();
       if (!item) break;
       const { action, origin }: QueueItem = item;
@@ -209,8 +269,6 @@ export class StateManager extends EventEmitter {
     if (newState && newState !== this._state) {
       await this.handleStateChange(newState, previousState, origins);
     }
-
-    this._processing = false;
   }
 
   /**

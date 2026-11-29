@@ -50,6 +50,39 @@ By managing workflow metadata and detecting circular relationships, `StatefulWor
 
 - **Efficient Communication Between Workflows**: By using signals and queries, `StatefulWorkflow` provides a robust communication mechanism for workflows to notify each other of state changes or updates. This efficient communication model ensures that workflows operate cohesively, adapting to changes in real-time while maintaining consistency.
 
+#### Strict Children (`children.strict`, 2.0.1)
+
+By default a managed child is started with `workflowIdReusePolicy` ALLOW_DUPLICATE, `parentClosePolicy` TERMINATE and up
+to 30 retries, and a child that is cancelled from outside is started again. With `children: { strict: true }` (opt-in;
+planned as the default in 3.0), managed children default to:
+
+- `workflowIdReusePolicy` ALLOW_DUPLICATE_FAILED_ONLY: an entity that is removed (which cancels its child) and added
+  again gets a new child; a child that completed is not started again.
+- `parentClosePolicy` ABANDON: children keep running when the parent closes or continues as new.
+- `retry.maximumAttempts` 1, and a child cancelled from outside is not started again.
+
+A managed path's own settings still win.
+
+When the parent continues as new, its children keep running. The new run tries to start them, finds each one already
+running and attaches to it, so updates, deletions (which cancel the child) and forwarded signals (`pause`, `resume`,
+`apiToken`) still reach it, and cancelling the parent cancels it.
+
+```typescript
+@Temporal({ schemaName: 'User', children: { strict: true } })
+export class UserWorkflow extends StatefulWorkflow {
+  protected managedPaths: ManagedPaths<UserWorkflow> = {
+    listings: {
+      workflowType: 'ListingWorkflow',
+      entityName: 'Listing',
+      // `this` is the workflow (2.0.1); typed as the subclass, its members are usable.
+      processData(this: UserWorkflow, listing) {
+        return { ...listing, ownerId: this.id };
+      }
+    }
+  };
+}
+```
+
 #### Summary
 
 `StatefulWorkflow` provides a comprehensive and powerful system for managing the lifecycle of child workflows within a hierarchical structure. By automating the instantiation, updating, and cancellation of child workflows, handling state changes and synchronization, detecting redundant workflows, and propagating responsibilities effectively, `StatefulWorkflow` ensures that workflows remain efficient, consistent, and optimized for performance in complex distributed systems.

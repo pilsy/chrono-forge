@@ -193,12 +193,13 @@ The validator runs as the Update's validator, before the Update is accepted. If 
 When an action is executed, the following occurs:
 
 1. If a validator exists for the action, it runs first; if it throws, the Update is rejected and nothing below happens.
-2. In `StatefulWorkflow`, the `actionRunning` flag is set to prevent concurrent execution of blocking actions.
-3. The action method is called with the provided input. On a plain `Workflow`, its result or error goes straight back to the caller; the remaining steps apply to `StatefulWorkflow`.
-4. Any errors during execution are caught and logged.
-5. The `pendingIteration` flag is set to trigger a state update cycle.
-6. The system waits for any pending state operations to complete.
-7. The result is returned to the caller, or any error is propagated.
+2. In `StatefulWorkflow`, the `actionRunning` guard is set: while any action runs, the workflow loop doesn't start processing state or start `execute()` (an action that arrives while `execute()` already runs still overlaps it, as in 2.0.0). Since 2.0.1 the guard counts running actions; actions don't wait for each other, so an action that waits for another one doesn't block it. If actions keep overlapping, so that one is always running, `execute()` can be held off indefinitely.
+3. In `StatefulWorkflow` (2.0.1), changes still queued (such as the start data in an update-with-start) are applied first, so the action sees the latest state.
+4. The action method is called with the provided input. On a plain `Workflow`, its result or error goes straight back to the caller; the remaining steps apply to `StatefulWorkflow`.
+5. Any errors during execution are caught and logged.
+6. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
+7. The system waits for the loop to pick up the changes and for any pending state operations to complete. Since 2.0.1, if other actions are still running, or one starts while it waits, the action applies its changes itself and returns instead; the loop picks them up when the last action ends. A last action running alone can return before its changes are applied if the loop, woken by it, is held up loading data (a pending `apiToken` update) or paused; they are applied on the loop's next pass.
+8. The result is returned to the caller, or any error is propagated.
 
 #### **Best Practices for Using Actions**
 

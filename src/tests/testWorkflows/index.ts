@@ -57,5 +57,43 @@ export {
 export {
   ShouldStepWithoutSleeping,
   ShouldYieldOnRunawayChanges,
-  ShouldKeepWakeUpDuringExecute
+  ShouldKeepWakeUpDuringExecute,
+  ShouldExecuteOncePerChange,
+  ShouldYieldOnSelfWakeUp,
+  ShouldYieldBaseLoopOnSelfWakeUp
 } from './ShouldLoopWithoutWaiting';
+export {
+  ShouldReplay200Steps,
+  ShouldReplay200Passes,
+  ShouldReplay200Child,
+  ShouldReplay200Parent,
+  ShouldReplay200Memo,
+  ShouldReplay200Base,
+  ShouldReplay200Uws,
+  ShouldReplay200Token,
+  ShouldReplay200Race,
+  ShouldReplay200Block,
+  ShouldReplay200BaseTimer,
+  ShouldReplay200StatefulTimer,
+  ShouldReplay200TokenLoad
+} from './ShouldReplay200Histories';
+export {
+  ShouldReportOwnWriteChild,
+  ShouldReceiveChildOwnWrite,
+  ShouldNotExecuteDuringAction,
+  ShouldRunDependentActions,
+  ShouldKeepConstructorDefaults,
+  ShouldIdleAfterMemoWrite,
+  ShouldStepThroughLargeState,
+  ShouldManageStrictChildrenAfterContinueAsNew,
+  ShouldReloadForTokenChangedDuringExecute
+} from './ShouldFixReview2Findings';
+export {
+  ShouldNotBlockBehindWaitingAction,
+  ShouldNotStartExecuteDuringAction,
+  ShouldSaveMemoWrittenBySignal
+} from './ShouldFixReview3Findings';
+export {
+  ShouldReturnLastActionDuringProcessing,
+  ShouldApplyWritesOfActionReturningWhileAnotherWaits
+} from './ShouldFixReview4Findings';

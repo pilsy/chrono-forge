@@ -15,8 +15,9 @@ export class ShouldBindProcessData extends StatefulWorkflow {
       autoStart: true,
       workflowType: 'ShouldExecuteStatefulChild',
       entityName: 'Listing',
-      processData(this: StatefulWorkflow, listing: Record<string, any>) {
-        return { ...listing, name: `${listing.name} via ${(this as any).id}` };
+      // `this` typed as the subclass: its protected members (here `id`) are usable without a cast.
+      processData(this: ShouldBindProcessData, listing: Record<string, any>) {
+        return { ...listing, name: `${listing.name} via ${this.id}` };
       }
     }
   };

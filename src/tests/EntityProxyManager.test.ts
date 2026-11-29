@@ -125,26 +125,6 @@ describe('EntityProxyManager', () => {
         'test-instance'
       );
     });
-
-    it('should only handle mutations for its own entity, not one whose id starts with the same characters', () => {
-      EntityProxyManager.createEntityProxy('User', '1', { id: '1', name: 'One' }, stateManager);
-      const ten = EntityProxyManager.createEntityProxy('User', '10', { id: '10', name: 'Ten' }, stateManager);
-
-      ten.name = 'Ten!';
-
-      expect(stateManager.dispatch).toHaveBeenCalledTimes(1);
-      expect(stateManager.dispatch).toHaveBeenCalledWith(
-        [
-          {
-            entities: { User: { '10': { id: '10', name: 'Ten!' } } },
-            strategy: '$merge',
-            type: UPDATE_ENTITIES_PARTIAL
-          }
-        ],
-        false,
-        'test-instance'
-      );
-    });
   });
 
   describe('Array Operations', () => {

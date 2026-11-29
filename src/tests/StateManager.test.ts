@@ -38,6 +38,101 @@ describe('StateManager', () => {
     await stateManager.processChanges();
   }
 
+  describe('2.0.1 dispatch batches', () => {
+    it('Should emit per-entity events for an outside change dispatched after a queued own change', async () => {
+      const seen: string[] = [];
+      stateManager.on('Listing.*:added', (details: any) => seen.push(`Listing added: ${details.origins.join(',')}`));
+      stateManager.on('stateChange', (details: any) => seen.push(`stateChange: ${details.changeOrigins.join(',')}`));
+      const userId = v4();
+      const listingId = v4();
+
+      // The workflow's own write, queued (as a proxy write from execute() is), then an outside sync dispatch.
+      await stateManager.dispatch(
+        updateNormalizedEntities({ User: { [userId]: { id: userId, step: 1 } } }, '$merge'),
+        false,
+        stateManager.instanceId
+      );
+      await stateManager.dispatch(
+        updateNormalizedEntities({ Listing: { [listingId]: { id: listingId } } }, '$merge'),
+        true,
+        'external'
+      );
+
+      expect(seen).toEqual([
+        `stateChange: ${stateManager.instanceId}`,
+        'Listing added: external',
+        'stateChange: external'
+      ]);
+      expect(stateManager.state.User[userId]).toEqual({ id: userId, step: 1 });
+      expect(stateManager.state.Listing[listingId]).toEqual({ id: listingId });
+      expect(stateManager.queue.length).toBe(0);
+      expect(stateManager.processing).toBe(false);
+    });
+
+    it('Should apply queued changes from different origins as separate batches, in queue order', async () => {
+      const seen: string[] = [];
+      stateManager.on('stateChange', (details: any) => seen.push(details.changeOrigins.join(',')));
+      const [userId, otherId] = [v4(), v4()];
+
+      // A child's own write and its parent's update, both queued, then applied by the loop.
+      let step = 0;
+      for (const [id, origin] of [
+        [userId, 'child'],
+        [userId, 'child'],
+        [otherId, 'parent'],
+        [userId, 'child']
+      ]) {
+        await stateManager.dispatch(
+          updateNormalizedEntities({ User: { [id]: { id, step: ++step } } }, '$merge'),
+          false,
+          origin
+        );
+      }
+      await stateManager.processChanges();
+
+      expect(seen).toEqual(['child', 'parent', 'child']);
+      expect(stateManager.state.User[userId]).toEqual({ id: userId, step: 4 });
+      expect(stateManager.state.User[otherId]).toEqual({ id: otherId, step: 3 });
+    });
+
+    it('Should apply a sync dispatch before it returns, even behind 100 or more queued changes', async () => {
+      const userId = v4();
+      for (let i = 0; i < 150; i++) {
+        await stateManager.dispatch(
+          updateNormalizedEntities({ User: { [userId]: { id: userId, step: i } } }, '$merge'),
+          false,
+          'queued'
+        );
+      }
+      await stateManager.dispatch(
+        updateNormalizedEntities({ User: { [userId]: { id: userId, name: 'mine' } } }, '$merge'),
+        true,
+        'caller'
+      );
+
+      expect(stateManager.state.User[userId]).toEqual({ id: userId, step: 149, name: 'mine' });
+      expect(stateManager.queue.length).toBe(0);
+    });
+
+    it('Should not stay processing after a change fails to apply', async () => {
+      const userId = v4();
+      await stateManager.dispatch(
+        updateNormalizedEntities({ User: { [userId]: { id: userId } } }, '$bogus' as any),
+        false,
+        'bad'
+      );
+      await expect(stateManager.processChanges()).rejects.toThrow();
+      expect(stateManager.processing).toBe(false);
+
+      await stateManager.dispatch(
+        updateNormalizedEntities({ User: { [userId]: { id: userId } } }, '$merge'),
+        true,
+        'good'
+      );
+      expect(stateManager.state.User[userId]).toEqual({ id: userId });
+    });
+  });
+
   describe('Instance Management', () => {
     it('should create and retrieve the same instance', () => {
       const instance1 = StateManager.getInstance('test1');
