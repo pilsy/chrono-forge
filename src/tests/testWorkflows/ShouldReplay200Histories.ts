@@ -242,8 +242,8 @@ export class ShouldReplay200Block extends StatefulWorkflow {
 }
 
 /*
- * Review 4: workflows whose execute() or loadData() issue commands, so the wake-up and update gates change a 2.0.0 run's
- * commands mid-history, not only at its end.
+ * Review 4: workflows whose execute() or loadData() issue commands, so the wake-up and update gates change a 2.0.0
+ * run's commands mid-history, not only at its end.
  */
 
 /** The base Workflow loop: execute() issues a timer and wakes itself once; a later signal makes it upsert the memo. */

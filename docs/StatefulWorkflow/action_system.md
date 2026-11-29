@@ -113,7 +113,9 @@ When an action is executed through the `runAction` method, the following occurs:
 5. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
 6. The system waits for the loop to pick up the changes and for any pending state operations to complete. Since
    2.0.1, if other actions are still running, or one starts while it waits, the action applies its changes itself
-   and returns instead; the loop picks them up when the last action ends.
+   and returns instead; the loop picks them up when the last action ends. A last action running alone can return
+   before its changes are applied if the loop, woken by it, is held up loading data (a pending `apiToken` update) or
+   paused; they are applied on the loop's next pass.
 7. The result is returned to the caller, or any error is propagated.
 
 Keep an action short: don't wait inside it for state that the loop has to process, because the loop doesn't process

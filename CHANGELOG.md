@@ -6,8 +6,8 @@
 
 - **Running workflows keep working.** Every change below that alters the commands a workflow issues is gated by
   Temporal's `patched('chrono-forge-2.0.1')` (exported as `PATCH_2_0_1`). A run started on 2.0.0 replays and continues
-  with 2.0.0's behaviour; its next continue-as-new, and every new run, gets 2.0.1's. Without the gate, a StatefulWorkflow
-  whose `execute()` writes state failed replay with `TMPRL1100` and got stuck.
+  with 2.0.0's behaviour; its next continue-as-new, and every new run, gets 2.0.1's. Without the gate, a
+  StatefulWorkflow whose `execute()` writes state failed replay with `TMPRL1100` and got stuck.
 - **Never deploy or publish `main` between 54c289c and this release.** Those commits changed commands without the
   gate, so their runs carry no patch marker. 2.0.1 replays such runs the 2.0.0 way, and many fail with `TMPRL1100` and
   stay stuck. Terminate them, or reset them to their first workflow task, before running 2.0.1 workers.

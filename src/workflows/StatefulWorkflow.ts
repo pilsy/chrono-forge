@@ -1173,10 +1173,10 @@ export abstract class StatefulWorkflow<
         }
 
         if (this.forge201 && !this.isInTerminalState() && (this.pendingIteration || this.pendingUpdate)) {
-          // 2.0.1: a wake-up set while execute() ran (by execute() itself, as `pendingIteration`'s docs suggest, or by a
-          // signal; `pendingUpdate` too) runs the next pass at once. It counts toward the same guard, so an execute() that sets it on every
-          // pass still yields after `maxImmediatePasses` passes in a row, instead of looping up to `maxIterations` in
-          // one workflow task into Temporal's deadlock detector.
+          // 2.0.1: a wake-up set while execute() ran (by execute() itself, as `pendingIteration`'s docs suggest, or by
+          // a signal; `pendingUpdate` too) runs the next pass at once. It counts toward the same guard, so an execute()
+          // that sets it on every pass still yields after `maxImmediatePasses` passes in a row, instead of looping up to
+          // `maxIterations` in one workflow task into Temporal's deadlock detector.
           if (++this.immediatePasses >= this.maxImmediatePasses) {
             this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
             this.immediatePasses = 0;
@@ -3017,11 +3017,11 @@ export abstract class StatefulWorkflow<
           set: (value) => {
             if (useMemoPath || memoKeyString) {
               dottie.set(this._memoProperties, resolveMemoKey(), value);
-              // 2.0.1: a write made inside execute() no longer wakes the loop (the loop saves the memo after every
-              // pass). Since the loop keeps a wake-up set during execute(), an execute() that wrote a memo property ran
-              // again at once, on every pass. A write from anywhere else (a custom @Signal, an @On listener, an action)
-              // still wakes it, as in 2.0.0, or the memo stayed stale until something else woke the loop. The
-              // property's own signal always wakes it (setPropertyFromSignal).
+              // 2.0.1: a write made while execute() runs, including by a handler (a custom @Signal, an @On listener)
+              // that runs during one of its awaits, no longer wakes the loop; the memo is saved when the pass ends.
+              // Since the loop keeps a wake-up set during execute(), an execute() that wrote a memo property ran again
+              // at once, on every pass. A write at any other time still wakes the loop, as in 2.0.0, or the memo stayed
+              // stale until something else woke it. The property's own signal always wakes it (setPropertyFromSignal).
               if (!this.forge201 || !this.executing) {
                 this.pendingIteration = true;
               }

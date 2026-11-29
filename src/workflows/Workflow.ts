@@ -328,7 +328,9 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
    */
   protected maxImmediatePasses = 10;
 
-  /** 2.0.1: the timer the loop yields with after `maxImmediatePasses` immediate passes (2.0.0 slept 2.5 s each time). */
+  /**
+   * 2.0.1: the timer the loop yields with after `maxImmediatePasses` immediate passes (2.0.0 slept 2.5 s each time).
+   */
   protected immediatePassYield: Duration = 10;
 
   /**
@@ -725,8 +727,8 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
 
         if (this.forge201) {
           // 2.0.1: a wake-up left set after execute() (by execute() itself, or by a signal while it ran) runs the next
-          // pass at once. It counts toward the same guard as in StatefulWorkflow: after `maxImmediatePasses` passes in a
-          // row, a short timer (`immediatePassYield`), so an execute() that sets it on every pass doesn't run up to
+          // pass at once. It counts toward the same guard as in StatefulWorkflow: after `maxImmediatePasses` passes in
+          // a row, a short timer (`immediatePassYield`), so an execute() that sets it on every pass doesn't run up to
           // `maxIterations` passes in one workflow task, into Temporal's deadlock detector.
           if (this.pendingIteration || this.pendingUpdate) {
             if (++this.immediatePasses >= this.maxImmediatePasses) {

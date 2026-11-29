@@ -168,8 +168,8 @@ waits until something wakes it: `pendingIteration`, `pendingUpdate`, a status ch
   a row (default 10), the loop yields with a short timer, `immediatePassYield` (default 10 ms). A timer's real delay
   depends on the server; on a local dev server it fires after about a second.
 - **Lower `maxImmediatePasses` for a large state.** A `StatefulWorkflow` re-diffs its whole state every pass, which
-  takes about 100 ms with 20,000 entities. Keep `maxImmediatePasses` × the cost of one pass well below 5 s. Workflow code
-  can't measure time deterministically, so the limit is a count.
+  takes about 100 ms with 20,000 entities. Keep `maxImmediatePasses` × the cost of one pass well below 5 s. Workflow
+  code can't measure time deterministically, so the limit is a count.
 - **A memo-backed `@Property` written while `execute()` runs doesn't wake the loop.** That includes a write by a
   handler (a custom `@Signal`, an `@On` listener) that runs during one of `execute()`'s `await`s. The memo is saved
   when the pass ends. A write at any other time wakes the loop, so the memo is saved; so does setting such a property

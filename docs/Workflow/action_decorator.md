@@ -198,7 +198,7 @@ When an action is executed, the following occurs:
 4. The action method is called with the provided input. On a plain `Workflow`, its result or error goes straight back to the caller; the remaining steps apply to `StatefulWorkflow`.
 5. Any errors during execution are caught and logged.
 6. The guard is released and the `pendingIteration` flag is set to trigger a state update cycle.
-7. The system waits for the loop to pick up the changes and for any pending state operations to complete. Since 2.0.1, if other actions are still running, or one starts while it waits, the action applies its changes itself and returns instead; the loop picks them up when the last action ends.
+7. The system waits for the loop to pick up the changes and for any pending state operations to complete. Since 2.0.1, if other actions are still running, or one starts while it waits, the action applies its changes itself and returns instead; the loop picks them up when the last action ends. A last action running alone can return before its changes are applied if the loop, woken by it, is held up loading data (a pending `apiToken` update) or paused; they are applied on the loop's next pass.
 8. The result is returned to the caller, or any error is propagated.
 
 #### **Best Practices for Using Actions**
