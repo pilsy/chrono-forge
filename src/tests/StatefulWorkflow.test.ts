@@ -2000,5 +2000,45 @@ describe('StatefulWorkflow', () => {
         await handle.terminate('test done');
       }
     });
+
+    it("Should apply an action's writes when it returns while another action waits", async () => {
+      const userId = uuid4();
+      const handle = await getClient().workflow.start(workflows.ShouldApplyWritesOfActionReturningWhileAnotherWaits, {
+        taskQueue: 'test',
+        workflowId: `User-${userId}`,
+        args: [{ id: userId, entityName: 'User', data: { id: userId } }]
+      });
+      try {
+        await waitFor(
+          () => handle.query('execs'),
+          (execs: any[]) => execs.length >= 1
+        );
+        // waiter() waits for a signal; the loop is idle. writer() writes and returns without an await.
+        const waiter = handle.executeUpdate('waiter', { args: [{}] });
+        waiter.catch(() => undefined);
+        expect(
+          await waitFor(
+            () => handle.query('waiting'),
+            (value) => value === true
+          )
+        ).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(await Promise.race([handle.executeUpdate('writer', { args: [{}] }), timeout(8000)])).toEqual({
+          written: true
+        });
+        // Applied when writer() returned, while waiter() still runs.
+        expect((await handle.query('state')).User?.[userId]?.flag).toBe(1);
+
+        await handle.signal('goSignal');
+        expect(await Promise.race([waiter, timeout(8000)])).toEqual({ waiter: true });
+        const execs = await waitFor(
+          () => handle.query('execs'),
+          (value: any[]) => value.some((pass) => pass.flag === 1)
+        );
+        expect(execs.filter((pass) => pass.actionsRunning > 0)).toEqual([]);
+      } finally {
+        await handle.terminate('test done');
+      }
+    });
   });
 });

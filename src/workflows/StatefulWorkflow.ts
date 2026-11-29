@@ -3178,13 +3178,15 @@ export abstract class StatefulWorkflow<
     // 2.0.1: while other actions run, the loop stays parked until the last one ends and never clears the wake-up: this
     // Update hung until they all ended, forever if one of them waited for something this Update's caller does only
     // after it returns. That also holds for an action that starts while this one waits (the loop then waits for it
-    // after processing), so the condition is checked again on every wake. Once another action runs, apply the pending
-    // changes directly (as the pre-processing above does; they include writes execute() queued) and return. The
-    // wake-up stays set, so the loop runs execute() once the last action ends. On 2.0.0 this is the plain wait.
+    // after processing), so the condition is checked again on every wake. Whenever another action runs once the wait
+    // ends, apply the pending changes directly (as the pre-processing above does; they include writes execute()
+    // queued) and return. That covers the case where the loop, idle at the top, woke first, consumed the wake-up and
+    // parked for the other action, so the wait passed on `!pendingIteration` with this action's writes still queued.
+    // The loop runs execute() once the last action ends. On 2.0.0 this is the plain wait.
     await workflow.condition(
       () => !this.stateManager.processing && (!this.pendingIteration || (this.forge201 && this.actionsRunning > 0))
     );
-    if (this.forge201 && this.pendingIteration && this.pendingChanges.length) {
+    if (this.forge201 && this.actionsRunning > 0 && this.pendingChanges.length) {
       await this.stateManager.processChanges();
     }
 

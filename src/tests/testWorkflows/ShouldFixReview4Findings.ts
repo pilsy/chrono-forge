@@ -56,3 +56,42 @@ export class ShouldReturnLastActionDuringProcessing extends StatefulWorkflow {
     this.execs.push({ slow: user.slow, w: user.w, actionsRunning: this.actionsRunning });
   }
 }
+
+/**
+ * 2.0.1, fifth review: an action that writes and returns without an await while another action waits for a signal and
+ * the loop is idle. Its writes must be applied when it returns, not left queued until the other action ends.
+ */
+@Temporal({ schemaName: 'User' })
+export class ShouldApplyWritesOfActionReturningWhileAnotherWaits extends StatefulWorkflow {
+  protected maxIterations: number = 1000;
+  protected go = false;
+
+  @Property({ set: false })
+  protected waiting = false;
+
+  @Property({ set: false })
+  protected execs: Array<{ flag?: number; actionsRunning: number }> = [];
+
+  @Signal()
+  protected goSignal(): void {
+    this.go = true;
+  }
+
+  @Action<Record<string, any>, { waiter: boolean }>()
+  protected async waiter(): Promise<{ waiter: boolean }> {
+    this.waiting = true;
+    await workflow.condition(() => this.go);
+    return { waiter: true };
+  }
+
+  @Action<Record<string, any>, { written: boolean }>()
+  protected async writer(): Promise<{ written: boolean }> {
+    (this.data as Record<string, any>).flag = 1;
+    return { written: true };
+  }
+
+  async execute() {
+    const user = (this.data ?? {}) as Record<string, any>;
+    this.execs.push({ flag: user.flag, actionsRunning: this.actionsRunning });
+  }
+}
