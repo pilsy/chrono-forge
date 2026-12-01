@@ -152,6 +152,12 @@ export function Temporal(options?: TemporalOptions) {
 }
 
 /**
+ * Temporal patch ID for the 2.0.1 changes to the commands a workflow issues. See `Workflow.forge201`. Never rename it:
+ * a run's history records it.
+ */
+export const PATCH_2_0_1 = 'chrono-forge-2.0.1';
+
+/**
  * Base Workflow class for Temporal workflows.
  *
  * Represents a base class that provides essential infrastructure for creating workflows.
@@ -172,6 +178,15 @@ export function Temporal(options?: TemporalOptions) {
  */
 export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
   protected workflowType!: string;
+
+  /**
+   * 2.0.1: whether this run uses the 2.0.1 behaviour that changes the commands it issues (the loop's wake-ups and
+   * passes, the order and batches state changes apply in, actions, managed children). Decided once per run, in
+   * the constructor, with Temporal's `patched(PATCH_2_0_1)`: a run started on 2.0.0 replays and goes on with 2.0.0's
+   * behaviour, so upgrading doesn't fail it with a nondeterminism error; its next continue-as-new takes 2.0.1's.
+   * Outside a workflow (unit tests) it is true.
+   */
+  protected readonly forge201: boolean;
 
   /**
    * Map to keep track of child workflow handles.
@@ -297,6 +312,26 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
    */
   @Property({ set: false })
   protected iteration = 0;
+
+  /**
+   * 2.0.1: passes in a row the loop started at once, without waiting: a wake-up was left set after execute() (or, in a
+   * StatefulWorkflow, changes were left pending).
+   */
+  protected immediatePasses = 0;
+
+  /**
+   * 2.0.1: after this many immediate passes in a row, the loop yields with a short timer (`immediatePassYield`). Until
+   * it yields, every pass runs in the same workflow task, and a workflow task must finish within Temporal's deadlock
+   * timeout (5 s by default), so keep `maxImmediatePasses` × the cost of one pass well below that: lower it for a large
+   * state (a StatefulWorkflow re-diffs its whole state every pass). Workflow code can't measure time deterministically,
+   * so the bound is a count. A run recorded on 2.0.0 keeps 2.0.0's behaviour instead.
+   */
+  protected maxImmediatePasses = 10;
+
+  /**
+   * 2.0.1: the timer the loop yields with after `maxImmediatePasses` immediate passes (2.0.0 slept 2.5 s each time).
+   */
+  protected immediatePassYield: Duration = 10;
 
   /**
    * Boolean flag indicating pending iteration.
@@ -464,6 +499,7 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
     super();
     this.args = args;
     this.options = options;
+    this.forge201 = workflow.inWorkflowContext() ? workflow.patched(PATCH_2_0_1) : true;
 
     if (args && typeof args === 'object') {
       // @ts-ignore
@@ -627,7 +663,8 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
 
     try {
       while (this.iteration <= this.maxIterations) {
-        if (this.pendingIteration) {
+        if (!this.forge201 && this.pendingIteration) {
+          // 2.0.0 (a run recorded before 2.0.1): clear the wake-up before the wait.
           this.pendingIteration = false;
         }
 
@@ -642,6 +679,13 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           // @ts-ignore
           this.conditionTimeout ?? undefined
         );
+        if (this.forge201) {
+          // 2.0.1: consume the wake-up after the wait, as StatefulWorkflow does. 2.0 cleared it before the wait and
+          // again after execute(), so a wake-up set by a signal while execute() ran was dropped and the loop slept with
+          // work pending. The same for `pendingUpdate`, which was cleared after execute().
+          this.pendingIteration = false;
+          this.pendingUpdate = false;
+        }
 
         await this.waitWhilePaused();
 
@@ -672,12 +716,29 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
           break;
         }
 
-        if (this.pendingUpdate) {
+        if (!this.forge201 && this.pendingUpdate) {
           this.pendingUpdate = false;
         }
 
-        if (this.pendingIteration) {
+        if (!this.forge201 && this.pendingIteration) {
+          // 2.0.0 (a run recorded before 2.0.1): clear the wake-up after execute() too.
           this.pendingIteration = false;
+        }
+
+        if (this.forge201) {
+          // 2.0.1: a wake-up left set after execute() (by execute() itself, or by a signal while it ran) runs the next
+          // pass at once. It counts toward the same guard as in StatefulWorkflow: after `maxImmediatePasses` passes in
+          // a row, a short timer (`immediatePassYield`), so an execute() that sets it on every pass doesn't run up to
+          // `maxIterations` passes in one workflow task, into Temporal's deadlock detector.
+          if (this.pendingIteration || this.pendingUpdate) {
+            if (++this.immediatePasses >= this.maxImmediatePasses) {
+              this.log.debug(`Woken again after ${this.immediatePasses} passes in a row`);
+              this.immediatePasses = 0;
+              await workflow.sleep(this.immediatePassYield);
+            }
+          } else {
+            this.immediatePasses = 0;
+          }
         }
       }
 
@@ -1007,13 +1068,25 @@ export abstract class Workflow<P = unknown, O = unknown> extends EventEmitter {
       }
 
       if (s) {
-        const setter = (value: any) => ((this as any)[propertyKey] = value);
+        const setter = (value: any): any => {
+          this.setPropertyFromSignal(propertyKey, value);
+          return value;
+        };
         this.signalHandlers[signalName] = setter.bind(this);
         // @ts-ignore
         workflow.setHandler(workflow.defineSignal(typeof s === 'string' ? s : signalName), setter);
       }
     });
     this._propertiesBound = true;
+  }
+
+  /**
+   * Set a property from its signal (`@Property({ set: true })`). Subclasses can extend it, e.g. to wake the loop.
+   * @param propertyKey - The property to set
+   * @param value - The value the signal carried
+   */
+  protected setPropertyFromSignal(propertyKey: string, value: unknown): void {
+    (this as any)[propertyKey] = value;
   }
 
   /**

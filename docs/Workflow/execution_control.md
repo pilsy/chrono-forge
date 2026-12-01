@@ -152,6 +152,40 @@ Long-running workflows are common in Temporal applications where processes can s
    - **Explanation**:
      - The `checkForContinuation` method checks if the workflow should continue as new after a certain number of iterations. This is useful for managing memory and state size in long-running workflows.
 
+#### **Loop Passes and Yielding (2.0.1)**
+
+A continue-as-new workflow (`isContinueable`, and every `StatefulWorkflow`) runs its `execute()` in a loop. The loop
+waits until something wakes it: `pendingIteration`, `pendingUpdate`, a status change, `continueAsNew`, your
+`condition()`, or, in a `StatefulWorkflow`, queued state changes.
+
+- **A wake-up set while `execute()` runs is kept.** A signal that sets `pendingIteration` (or `pendingUpdate`) during
+  `execute()`, or `execute()` itself, runs another pass at once. In 2.0.0 the loop cleared these flags around
+  `execute()` and such a wake-up was lost.
+- **Changes `execute()` leaves pending are applied at once** (`StatefulWorkflow`). A state machine that writes one step
+  per pass runs step after step without waiting. 2.0.0 slept 2.5 s after each such pass.
+- **The loop still yields.** Every pass until the loop next waits runs in the same workflow task, and Temporal fails a
+  workflow task that doesn't finish within its deadlock timeout (5 s by default). After `maxImmediatePasses` passes in
+  a row (default 10), the loop yields with a short timer, `immediatePassYield` (default 10 ms). A timer's real delay
+  depends on the server; on a local dev server it fires after about a second.
+- **Lower `maxImmediatePasses` for a large state.** A `StatefulWorkflow` re-diffs its whole state every pass, which
+  takes about 100 ms with 20,000 entities. Keep `maxImmediatePasses` × the cost of one pass well below 5 s. Workflow
+  code can't measure time deterministically, so the limit is a count.
+- **A memo-backed `@Property` written while `execute()` runs doesn't wake the loop.** That includes a write by a
+  handler (a custom `@Signal`, an `@On` listener) that runs during one of `execute()`'s `await`s. The memo is saved
+  when the pass ends. A write at any other time wakes the loop, so the memo is saved; so does setting such a property
+  by its signal.
+
+```typescript
+@Temporal({ schemaName: 'Catalog' })
+export class CatalogWorkflow extends StatefulWorkflow {
+  protected maxImmediatePasses = 5; // a large state: at most 5 passes per workflow task
+  protected immediatePassYield = 50; // ms
+}
+```
+
+These changes apply to runs started on 2.0.1. A run started on 2.0.0 keeps 2.0.0's behaviour until its next
+continue-as-new (Temporal patch `chrono-forge-2.0.1`), so upgrading doesn't break it on replay.
+
 #### **Handling Workflow Cancellations**
 
 Workflows can be canceled either by the system or manually by an operator or external system. Handling cancellations properly ensures that resources are cleaned up, and the system remains consistent.

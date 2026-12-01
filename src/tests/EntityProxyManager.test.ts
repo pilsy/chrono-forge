@@ -100,6 +100,33 @@ describe('EntityProxyManager', () => {
     });
   });
 
+  describe('Entity IDs', () => {
+    it('should handle mutations to an entity whose id contains dots', () => {
+      const user = EntityProxyManager.createEntityProxy(
+        'User',
+        'install.role-1',
+        { id: 'install.role-1', name: 'John' },
+        stateManager
+      );
+
+      expect(() => {
+        user.name = 'Johnny';
+      }).not.toThrow();
+
+      expect(stateManager.dispatch).toHaveBeenCalledWith(
+        [
+          {
+            entities: { User: { 'install.role-1': { id: 'install.role-1', name: 'Johnny' } } },
+            strategy: '$merge',
+            type: UPDATE_ENTITIES_PARTIAL
+          }
+        ],
+        false,
+        'test-instance'
+      );
+    });
+  });
+
   describe('Array Operations', () => {
     it('should handle push operation on arrays', () => {
       const userData = { id: '123', name: 'John', tags: ['developer', 'javascript'] };
